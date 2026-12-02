@@ -12,6 +12,7 @@ import {
 import { getPaymentCheques, getPaymentCdmDeposits, getPaymentOnlineTransfers } from './paymentCheques';
 import { SRI_LANKA_BANKS, bankCodeForName } from './sriLankaBanks';
 import { useCollectorCollectionClosed } from './collectionDayClose';
+import { CollectorOpenHoursNote } from './collectorPaymentHours';
 
 const apiBase = getApiBase();
 
@@ -707,6 +708,7 @@ export default function CollectorSeparateBillSettlementModal({
           onSubmit={step === 1 ? handleNext : handleSubmit}
         >
           <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-4 py-4 sm:px-6">
+            {step === 1 ? <CollectorOpenHoursNote /> : null}
             <div className="space-y-4">
               {newPaymentsLocked ? (
                 <p className="rounded-xl bg-amber-50 px-3 py-2 text-sm text-amber-950 ring-1 ring-amber-100" role="status">

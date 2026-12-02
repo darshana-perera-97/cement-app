@@ -12,6 +12,7 @@ const MANAGER_ACCESS_KEYS = [
   'returns',
   'payments',
   'bank',
+  'expenses',
   'profiles',
   'promotions',
   'messages',

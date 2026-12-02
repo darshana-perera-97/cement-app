@@ -18,7 +18,9 @@ function displayFilter(value, fallback = 'All') {
 }
 
 export function requestTypeLabel(row) {
-  if (row?.requestKind === 'payment') return 'Payment approval';
+  if (row?.requestKind === 'payment') {
+    return row.outsideOpenHours ? 'Outside open hours' : 'Payment approval';
+  }
   if (row?.requestKind === 'billing') return 'Billing price change';
   if (row?.priceChangeRequest) return 'Unload price change';
   return 'Unload';
@@ -29,6 +31,7 @@ export function requestTypeFilterLabel(typeFilter) {
   if (typeFilter === 'price_change') return 'Unload price change';
   if (typeFilter === 'billing_price') return 'Billing price change';
   if (typeFilter === 'payment') return 'Payment approval';
+  if (typeFilter === 'outside_hours') return 'Outside open hours';
   return 'All types';
 }
 
@@ -51,6 +54,10 @@ function bankAccountSnapLabel(snap, fallbackId = '') {
 
 function paymentRequestSummary(row) {
   const parts = [];
+  if (row?.outsideOpenHours) {
+    const when = String(row.recordedTime || '').trim();
+    parts.push(when ? `Marked ${when}` : 'Marked outside open hours');
+  }
   for (const d of getPaymentCdmDeposits(row)) {
     const bank = bankAccountSnapLabel(d.bankAccount, d.bankAccountId);
     parts.push(

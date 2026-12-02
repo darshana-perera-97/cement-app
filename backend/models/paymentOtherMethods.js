@@ -555,23 +555,58 @@ function isPaymentCreditActive(p) {
   return normalizeApprovalStatus(p.approvalStatus) === 'approved';
 }
 
-function attachApprovalMetaToRow(row, parsed, existing = null) {
-  if (!paymentRequiresApproval(parsed)) {
+/** Unapproved collector payments marked outside open hours stay off the payments list. */
+function isOutsideOpenHoursHold(p) {
+  return Boolean(p?.outsideOpenHours) && normalizeApprovalStatus(p.approvalStatus) !== 'approved';
+}
+
+/** Outside-open-hours payments are visible on Requests for the admin only. */
+function isPaymentRequestVisibleTo(auth, payment) {
+  if (!payment?.outsideOpenHours) return true;
+  return auth?.role === 'admin';
+}
+
+function clearOutsideOpenHoursFields(row) {
+  delete row.outsideOpenHours;
+  delete row.recordedTime;
+  delete row.openHoursStart;
+  delete row.openHoursEnd;
+}
+
+function attachApprovalMetaToRow(row, parsed, existing = null, options = {}) {
+  const hoursHold =
+    options.outsideOpenHours != null
+      ? Boolean(options.outsideOpenHours)
+      : Boolean(existing?.outsideOpenHours);
+  const methodHold = paymentRequiresApproval(parsed);
+  if (!hoursHold && !methodHold) {
     delete row.requiresApproval;
     delete row.approvalStatus;
     delete row.approvedBy;
     delete row.approvedAt;
     delete row.rejectedBy;
     delete row.rejectedAt;
+    clearOutsideOpenHoursFields(row);
     return;
   }
   row.requiresApproval = true;
+  if (hoursHold) {
+    row.outsideOpenHours = true;
+    const recordedTime = String(options.recordedTime || existing?.recordedTime || '').trim();
+    const openHoursStart = String(options.openHoursStart || existing?.openHoursStart || '').trim();
+    const openHoursEnd = String(options.openHoursEnd || existing?.openHoursEnd || '').trim();
+    if (recordedTime) row.recordedTime = recordedTime;
+    if (openHoursStart) row.openHoursStart = openHoursStart;
+    if (openHoursEnd) row.openHoursEnd = openHoursEnd;
+  } else {
+    clearOutsideOpenHoursFields(row);
+  }
   const prevStatus = existing ? normalizeApprovalStatus(existing.approvalStatus) : 'pending';
-  if (prevStatus === 'approved') {
+  if (existing?.requiresApproval && prevStatus === 'approved') {
     row.approvalStatus = 'approved';
     return;
   }
-  if (prevStatus === 'rejected') {
+  if (existing?.requiresApproval && prevStatus === 'rejected') {
     row.approvalStatus = 'rejected';
     return;
   }
@@ -591,5 +626,7 @@ module.exports = {
   normalizeApprovalStatus,
   isPaymentApprovalPending,
   isPaymentCreditActive,
+  isOutsideOpenHoursHold,
+  isPaymentRequestVisibleTo,
   attachApprovalMetaToRow,
 };

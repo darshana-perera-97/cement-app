@@ -9,7 +9,7 @@ const {
 
 const USERS_FILE = path.join(__dirname, '..', 'data', 'users.json');
 
-const STAFF_ROLES = ['Admin', 'Manager', 'Driver', 'Collector', 'DSR'];
+const STAFF_ROLES = ['Admin', 'Manager', 'Driver', 'Collector', 'Unloader', 'Supplier', 'DSR'];
 
 async function readUsers() {
   try {
@@ -70,6 +70,10 @@ function normalizeStaffRole(role) {
   return found || '';
 }
 
+function roleSkipsLogin(role) {
+  return role === 'Unloader' || role === 'Supplier';
+}
+
 function toPublicUser(row) {
   const role = row.role || '';
   return {
@@ -127,7 +131,7 @@ async function createUser({ name, contact, nic, driverLicense, customerId, role,
     return { ok: false, error: 'NIC is required' };
   }
   if (!staffRole) {
-    return { ok: false, error: 'Role must be Admin, Manager, Driver, Collector, or DSR' };
+    return { ok: false, error: 'Role must be Admin, Manager, Driver, Collector, Unloader, Supplier, or DSR' };
   }
   if (staffRole === 'Driver' && !license) {
     return { ok: false, error: 'Driver license is required for Driver role' };
@@ -137,7 +141,8 @@ async function createUser({ name, contact, nic, driverLicense, customerId, role,
   if (staffRole === 'Manager' && managerAccess.length === 0) {
     return { ok: false, error: 'Select at least one section for manager access' };
   }
-  if (String(password).length < 6) {
+  const skipsLogin = roleSkipsLogin(staffRole);
+  if (!skipsLogin && String(password).length < 6) {
     return { ok: false, error: 'Password must be at least 6 characters' };
   }
 
@@ -154,7 +159,7 @@ async function createUser({ name, contact, nic, driverLicense, customerId, role,
     return { ok: false, error: 'A user with this customer ID already exists' };
   }
 
-  const plainPassword = String(password);
+  const plainPassword = skipsLogin ? '' : String(password);
   const row = {
     id: `usr-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`,
     username: nicKey,
@@ -166,7 +171,7 @@ async function createUser({ name, contact, nic, driverLicense, customerId, role,
     role: staffRole,
     access: staffRole === 'Manager' ? managerAccess : [],
     password: plainPassword,
-    passwordHash: hashPassword(plainPassword),
+    passwordHash: plainPassword ? hashPassword(plainPassword) : '',
     createdAt: new Date().toISOString(),
     createdBy: String(createdBy || 'admin').trim() || 'admin',
   };
@@ -206,7 +211,7 @@ async function updateUser(id, { name, contact, nic, driverLicense, customerId, r
     return { ok: false, error: 'NIC is required' };
   }
   if (!staffRole) {
-    return { ok: false, error: 'Role must be Admin, Manager, Driver, Collector, or DSR' };
+    return { ok: false, error: 'Role must be Admin, Manager, Driver, Collector, Unloader, Supplier, or DSR' };
   }
   if (staffRole === 'Driver' && !license) {
     return { ok: false, error: 'Driver license is required for Driver role' };

@@ -25,6 +25,7 @@ import {
 } from './tableToolbar';
 import RowDetailModal, { detailRowAttrs } from './RowDetailModal';
 import { purchaseOrderPdfBlobUrl } from './purchaseOrderPdf';
+import { downloadPurchaseOrdersListPdf } from './purchaseOrdersListPdf';
 import { formatPoChequeWithBank, formatPoChequesList } from './poChequeDisplay';
 import PoChequeActionModal from './PoChequeActionModal';
 import { formatProductNameWithCode } from './brandTheme';
@@ -1381,6 +1382,25 @@ export default function PurchaseOrdersPage() {
   const adminCanCancel = (po) => isAdmin() && po && !po.cancelled;
   const adminCanEdit = (po) => isAdmin() && po?.id && !po.cancelled;
 
+  const handleDownloadFilteredPdf = () => {
+    const distributorName =
+      distributors.find((d) => d.id === distributorFilter)?.name || '';
+    try {
+      downloadPurchaseOrdersListPdf({
+        rows: filteredRows,
+        shopName: shopDetails.shopName || DEFAULT_SHOP_NAME,
+        filters: {
+          search,
+          dateFrom,
+          dateTo,
+          distributor: distributorName,
+        },
+      });
+    } catch {
+      window.alert('Could not build the purchase order PDF.');
+    }
+  };
+
   return (
     <div className="space-y-5">
       <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
@@ -1388,13 +1408,26 @@ export default function PurchaseOrdersPage() {
           Create purchase orders by distributor and product. With one payment for the whole order, all
           items are saved as a single PO.
         </p>
-        <button
-          type="button"
-          onClick={openModal}
-          className="inline-flex w-full shrink-0 items-center justify-center rounded-xl bg-gradient-to-r from-indigo-600 to-violet-600 px-4 py-2.5 text-sm font-semibold text-white shadow-lg shadow-indigo-500/25 transition hover:brightness-[1.03] sm:w-auto"
-        >
-          New purchase order
-        </button>
+        <div className="flex w-full shrink-0 flex-col gap-2 sm:w-auto sm:flex-row sm:items-center">
+          <button
+            type="button"
+            onClick={handleDownloadFilteredPdf}
+            disabled={loading || !!error || filteredRows.length === 0}
+            title="Download filtered purchase orders"
+            aria-label="Download filtered purchase orders"
+            className="inline-flex items-center justify-center gap-2 rounded-xl border border-slate-200 bg-white px-3 py-2.5 text-sm font-semibold text-slate-700 shadow-sm ring-1 ring-slate-100 transition hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-50 sm:w-auto"
+          >
+            <PrinterGlyph className="h-4 w-4" />
+            <span className="sm:sr-only">Download PDF</span>
+          </button>
+          <button
+            type="button"
+            onClick={openModal}
+            className="inline-flex w-full shrink-0 items-center justify-center rounded-xl bg-gradient-to-r from-indigo-600 to-violet-600 px-4 py-2.5 text-sm font-semibold text-white shadow-lg shadow-indigo-500/25 transition hover:brightness-[1.03] sm:w-auto"
+          >
+            New purchase order
+          </button>
+        </div>
       </div>
 
       {error ? (
@@ -2426,5 +2459,13 @@ export default function PurchaseOrdersPage() {
         }}
       />
     </div>
+  );
+}
+
+function PrinterGlyph({ className = 'h-4 w-4' }) {
+  return (
+    <svg className={className} viewBox="0 0 24 24" fill="currentColor" aria-hidden>
+      <path d="M7 3.75A.75.75 0 017.75 3h8.5a.75.75 0 01.75.75V7h.75A2.25 2.25 0 0120 9.25v6.5A2.25 2.25 0 0117.75 18H17v2.25a.75.75 0 01-.75.75h-8.5a.75.75 0 01-.75-.75V18H6.25A2.25 2.25 0 014 15.75v-6.5A2.25 2.25 0 016.25 7H7V3.75zM8.5 4.5v2.5h7V4.5h-7zM6.25 8.5a.75.75 0 00-.75.75v6.5c0 .414.336.75.75.75H7v-1.25a.75.75 0 01.75-.75h8.5a.75.75 0 01.75.75V16.5h.75a.75.75 0 00.75-.75v-6.5a.75.75 0 00-.75-.75H6.25zM9 16.5v3h6v-3H9zM8 11.25a.75.75 0 01.75-.75h1.5a.75.75 0 010 1.5h-1.5a.75.75 0 01-.75-.75z" />
+    </svg>
   );
 }

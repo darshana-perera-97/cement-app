@@ -20,8 +20,11 @@ const {
 const SESSION_PATH = path.join(__dirname, '..', 'data', 'wwebjs_auth');
 const SESSION_DIR = path.join(SESSION_PATH, 'session');
 const WEB_CACHE_PATH = path.join(__dirname, '..', '.wwebjs_cache');
-/** Cached WA Web build used when this session was linked (see backend/.wwebjs_cache). */
-const WEB_VERSION = '2.3000.1044312693';
+/** Cached WA Web build (see backend/.wwebjs_cache). Older builds 404 their JS and never expose Debug.VERSION. */
+const WEB_VERSION = '2.3000.1056497149-alpha';
+const AUTH_TIMEOUT_MS = 60000;
+const CHROME_USER_AGENT =
+  'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/146.0.0.0 Safari/537.36';
 const RECONNECT_DELAY_MS = 5000;
 const STUCK_RESTORE_TIMEOUT_MS = 90000;
 
@@ -35,6 +38,10 @@ let stuckWatchdogTimer = null;
 let stateEnteredAt = 0;
 let connectionInfo = null;
 let lastKnownConnection = null;
+/** Bumped whenever the current client is intentionally replaced or stopped. */
+let launchToken = 0;
+/** Serializes Chrome launch/teardown so two startups cannot share one profile. */
+let operationQueue = Promise.resolve();
 
 function normalizeConnectionInfo(info) {
   if (!info || typeof info !== 'object') return null;
@@ -105,28 +112,60 @@ function markStateEntered(state) {
 
 function scheduleStuckWatchdog() {
   clearStuckWatchdog();
-  stuckWatchdogTimer = setTimeout(async () => {
+  stuckWatchdogTimer = setTimeout(() => {
     stuckWatchdogTimer = null;
     if (clientState !== 'initializing' && clientState !== 'authenticated') return;
     const elapsedSec = Math.round((Date.now() - stateEnteredAt) / 1000);
     console.warn(`[whatsapp] stuck in ${clientState} for ${elapsedSec}s — forcing reconnect`);
-    try {
-      await destroyClient();
-      await prepareSessionForLaunch();
-      await startWhatsAppClient();
-    } catch (err) {
-      console.error('[whatsapp] stuck watchdog reconnect', err);
-      scheduleReconnect('stuck_watchdog');
-    }
+    restartWhatsAppClient('stuck_watchdog');
   }, STUCK_RESTORE_TIMEOUT_MS);
+}
+
+function enqueueOperation(task) {
+  const run = operationQueue.then(task, task);
+  operationQueue = run.then(
+    () => {},
+    () => {},
+  );
+  return run;
+}
+
+function isBenignBrowserClose(err) {
+  const message = String(err?.message || err || '');
+  return (
+    message.includes("reading 'close'") ||
+    message.includes('Session closed') ||
+    message.includes('Target closed') ||
+    message.includes('Protocol error')
+  );
+}
+
+function webVersionCacheFile() {
+  return path.join(WEB_CACHE_PATH, `${WEB_VERSION}.html`);
 }
 
 function hasLocalWebVersionCache() {
   try {
-    return fs.existsSync(path.join(WEB_CACHE_PATH, `${WEB_VERSION}.html`));
+    return fs.existsSync(webVersionCacheFile());
   } catch (_) {
     return false;
   }
+}
+
+async function ensureWebVersionCache() {
+  if (hasLocalWebVersionCache()) return;
+  const url = `https://raw.githubusercontent.com/wppconnect-team/wa-version/main/html/${WEB_VERSION}.html`;
+  console.warn(`[whatsapp] downloading web version ${WEB_VERSION}…`);
+  const res = await fetch(url);
+  if (!res.ok) {
+    throw new Error(`WhatsApp web cache download failed (${res.status})`);
+  }
+  const html = await res.text();
+  if (!html.includes('id="whatsapp-web"')) {
+    throw new Error('WhatsApp web cache download was not a WhatsApp Web page');
+  }
+  fs.mkdirSync(WEB_CACHE_PATH, { recursive: true });
+  fs.writeFileSync(webVersionCacheFile(), html);
 }
 
 function resolvePuppeteerExecutablePath() {
@@ -153,6 +192,9 @@ function buildWhatsAppClientOptions() {
   }
   return {
     authStrategy: new LocalAuth({ dataPath: SESSION_PATH }),
+    authTimeoutMs: AUTH_TIMEOUT_MS,
+    // Library default is Chrome/101. WhatsApp rejects that, and HeadlessChrome never boots.
+    userAgent: CHROME_USER_AGENT,
     webVersion: WEB_VERSION,
     webVersionCache: {
       type: 'local',
@@ -177,6 +219,92 @@ function buildWhatsAppClientOptions() {
 function sleep(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
+
+function pageHasMainFrame(page) {
+  try {
+    return Boolean(page.mainFrame());
+  } catch (err) {
+    const message = String(err?.message || err || '');
+    if (message.includes('Requesting main frame too early')) return false;
+    throw err;
+  }
+}
+
+/**
+ * Puppeteer 24 can hand back the first tab before its main frame exists.
+ * whatsapp-web.js then calls evaluateOnNewDocument and crashes. Swap in a
+ * page that already has a frame, or fail once so reconnect can try again.
+ */
+async function ensureLaunchedPageReady(browser) {
+  const deadline = Date.now() + 8000;
+  let lastError = null;
+  while (Date.now() < deadline) {
+    if (browser.connected === false) {
+      throw new Error('Browser closed before the page was ready');
+    }
+    let existing = [];
+    try {
+      existing = await browser.pages();
+    } catch (err) {
+      lastError = err;
+      break;
+    }
+    for (const page of existing) {
+      if (pageHasMainFrame(page)) return;
+    }
+    try {
+      const fresh = await browser.newPage();
+      if (pageHasMainFrame(fresh)) {
+        await Promise.all(existing.map((page) => page.close().catch(() => {})));
+        return;
+      }
+      await fresh.close().catch(() => {});
+    } catch (err) {
+      lastError = err;
+      const message = String(err?.message || err || '');
+      if (
+        message.includes('Session closed') ||
+        message.includes('Target closed') ||
+        message.includes('Browser closed')
+      ) {
+        throw err;
+      }
+    }
+    await sleep(100);
+  }
+  if (lastError) throw lastError;
+  throw new Error('Requesting main frame too early!');
+}
+
+let whatsAppRuntimeGuardsInstalled = false;
+
+function installWhatsAppRuntimeGuards() {
+  if (whatsAppRuntimeGuardsInstalled) return;
+  whatsAppRuntimeGuardsInstalled = true;
+
+  const puppeteer = require('puppeteer');
+  const originalLaunch = puppeteer.launch;
+  const guardedLaunch = async function guardedLaunch(options) {
+    const browser = await originalLaunch(options);
+    await ensureLaunchedPageReady(browser);
+    return browser;
+  };
+  guardedLaunch.__waFrameGuard = true;
+  puppeteer.launch = guardedLaunch;
+
+  const originalDestroy = Client.prototype.destroy;
+  Client.prototype.destroy = async function destroyWithoutBrowser() {
+    if (!this.pupBrowser) {
+      if (this.authStrategy && typeof this.authStrategy.destroy === 'function') {
+        await this.authStrategy.destroy();
+      }
+      return;
+    }
+    await originalDestroy.call(this);
+  };
+}
+
+installWhatsAppRuntimeGuards();
 
 function killOrphanedSessionBrowsers() {
   const userDataArg = `user-data-dir=${SESSION_DIR}`;
@@ -245,8 +373,7 @@ function scheduleReconnect(reason) {
         clientState === 'ready' ||
         clientState === 'qr' ||
         clientState === 'authenticated' ||
-        clientState === 'initializing' ||
-        initPromise
+        clientState === 'initializing'
       ) {
         return;
       }
@@ -280,9 +407,13 @@ function getWhatsAppStatus() {
   };
 }
 
-function attachClientEvents(waClient) {
+function isActiveClient(waClient, token) {
+  return token === launchToken && client === waClient;
+}
+
+function attachClientEvents(waClient, token) {
   waClient.on('qr', async (qr) => {
-    if (clientState === 'ready') return;
+    if (!isActiveClient(waClient, token) || clientState === 'ready') return;
     clientState = 'qr';
     lastClientError = null;
     markStateEntered('qr');
@@ -295,8 +426,7 @@ function attachClientEvents(waClient) {
   });
 
   waClient.on('authenticated', () => {
-    // whatsapp-web.js may emit authenticated multiple times; never downgrade from ready.
-    if (clientState === 'ready') return;
+    if (!isActiveClient(waClient, token) || clientState === 'ready') return;
     const firstAuth = clientState !== 'authenticated';
     clientState = 'authenticated';
     markStateEntered('authenticated');
@@ -307,12 +437,12 @@ function attachClientEvents(waClient) {
   });
 
   waClient.on('loading_screen', (percent, message) => {
-    if (clientState === 'ready') return;
+    if (!isActiveClient(waClient, token) || clientState === 'ready') return;
     console.log(`[whatsapp] loading ${percent}%`, message || '');
   });
 
   waClient.on('ready', async () => {
-    if (clientState === 'ready') return;
+    if (!isActiveClient(waClient, token) || clientState === 'ready') return;
     clientState = 'ready';
     markStateEntered('ready');
     lastQrDataUrl = null;
@@ -326,6 +456,7 @@ function attachClientEvents(waClient) {
   });
 
   waClient.on('auth_failure', (msg) => {
+    if (!isActiveClient(waClient, token)) return;
     clientState = 'auth_failure';
     markStateEntered('auth_failure');
     lastQrDataUrl = null;
@@ -335,21 +466,15 @@ function attachClientEvents(waClient) {
     scheduleReconnect('auth_failure');
   });
 
-  waClient.on('disconnected', async (reason) => {
+  waClient.on('disconnected', (reason) => {
+    // destroy/restart already dropped this client. Ignore the close it caused.
+    if (!isActiveClient(waClient, token)) return;
     clientState = 'disconnected';
     markStateEntered('disconnected');
     lastQrDataUrl = null;
     connectionInfo = null;
-    client = null;
-    initPromise = null;
     console.warn('[whatsapp] disconnected', reason);
-    try {
-      await waClient.destroy();
-    } catch (err) {
-      console.error('whatsapp destroy on disconnect', err);
-      killOrphanedSessionBrowsers();
-    }
-    scheduleReconnect(reason);
+    restartWhatsAppClient(reason || 'disconnected');
   });
 }
 
@@ -363,22 +488,114 @@ async function clearSavedWhatsAppSession() {
   killOrphanedSessionBrowsers();
 }
 
-async function destroyClient() {
-  clearReconnectTimer();
-  clearStuckWatchdog();
-  const waClient = client;
-  client = null;
-  initPromise = null;
-  clientState = 'idle';
-  lastQrDataUrl = null;
-  connectionInfo = null;
+async function safeDestroy(waClient) {
   if (!waClient) return;
   try {
     await waClient.destroy();
   } catch (err) {
-    console.error('whatsapp destroy', err);
+    if (!isBenignBrowserClose(err)) {
+      console.error('whatsapp destroy', err);
+    }
     killOrphanedSessionBrowsers();
   }
+}
+
+function invalidateCurrentClient() {
+  launchToken += 1;
+  const previous = client;
+  client = null;
+  initPromise = null;
+  clearReconnectTimer();
+  clearStuckWatchdog();
+  return { token: launchToken, previous };
+}
+
+async function destroyClient() {
+  const { previous } = invalidateCurrentClient();
+  clientState = 'idle';
+  lastQrDataUrl = null;
+  connectionInfo = null;
+  killOrphanedSessionBrowsers();
+  await enqueueOperation(() => safeDestroy(previous));
+}
+
+async function openWhatsAppClient(token) {
+  if (token !== launchToken) return null;
+  const config = await readWhatsAppConfig();
+  if (!config.enabled || token !== launchToken) {
+    clientState = 'idle';
+    return null;
+  }
+
+  await ensureWebVersionCache();
+  if (token !== launchToken) return null;
+
+  clientState = 'initializing';
+  markStateEntered('initializing');
+  lastQrDataUrl = null;
+  connectionInfo = null;
+
+  const waClient = new Client(buildWhatsAppClientOptions());
+  attachClientEvents(waClient, token);
+  client = waClient;
+
+  try {
+    await waClient.initialize();
+  } catch (err) {
+    console.error('whatsapp initialize', err);
+    if (token !== launchToken) return null;
+    lastClientError = String(err?.message || err || 'Failed to start WhatsApp client');
+    if (client === waClient) client = null;
+    await safeDestroy(waClient);
+    if (isBrowserAlreadyRunningError(err)) {
+      await prepareSessionForLaunch();
+    }
+    if (token !== launchToken) return null;
+    clientState = 'disconnected';
+    initPromise = null;
+    scheduleReconnect('initialize_failed');
+    throw err;
+  }
+
+  if (token !== launchToken || client !== waClient) {
+    await safeDestroy(waClient);
+    return null;
+  }
+  return waClient;
+}
+
+function restartWhatsAppClient(reason) {
+  const { token, previous } = invalidateCurrentClient();
+  // Close Chrome now so an in-flight initialize rejects instead of racing the next launch.
+  killOrphanedSessionBrowsers();
+  clientState = 'initializing';
+  markStateEntered('initializing');
+  lastQrDataUrl = null;
+  connectionInfo = null;
+
+  const pending = enqueueOperation(async () => {
+    await safeDestroy(previous);
+    if (token !== launchToken) return null;
+    await sleep(750);
+    if (token !== launchToken) return null;
+    try {
+      return await openWhatsAppClient(token);
+    } catch (err) {
+      if (token !== launchToken) return null;
+      if (initPromise === pending && clientState === 'initializing') {
+        clientState = 'disconnected';
+        initPromise = null;
+        lastClientError = String(err?.message || err || 'Failed to start WhatsApp client');
+        scheduleReconnect('initialize_failed');
+      }
+      throw err;
+    }
+  });
+  initPromise = pending;
+  pending.catch((err) => {
+    console.error('whatsapp restart', reason || '', err);
+  });
+  return pending;
 }
 
 async function startWhatsAppClient() {
@@ -392,53 +609,14 @@ async function startWhatsAppClient() {
     return client;
   }
 
-  if (initPromise) return initPromise;
+  if (
+    initPromise &&
+    (clientState === 'initializing' || clientState === 'authenticated' || clientState === 'qr')
+  ) {
+    return initPromise;
+  }
 
-  initPromise = (async () => {
-    if (client) {
-      try {
-        await client.destroy();
-      } catch (err) {
-        console.error('whatsapp destroy before restart', err);
-        killOrphanedSessionBrowsers();
-      }
-    }
-    client = null;
-    clientState = 'initializing';
-    markStateEntered('initializing');
-    lastQrDataUrl = null;
-    connectionInfo = null;
-    await prepareSessionForLaunch();
-
-    const waClient = new Client(buildWhatsAppClientOptions());
-
-    attachClientEvents(waClient);
-    client = waClient;
-
-    try {
-      await waClient.initialize();
-    } catch (err) {
-      console.error('whatsapp initialize', err);
-      lastClientError = String(err?.message || err || 'Failed to start WhatsApp client');
-      try {
-        await waClient.destroy();
-      } catch (destroyErr) {
-        console.error('whatsapp destroy after init failure', destroyErr);
-      }
-      if (isBrowserAlreadyRunningError(err)) {
-        await prepareSessionForLaunch();
-      }
-      clientState = 'disconnected';
-      client = null;
-      initPromise = null;
-      scheduleReconnect('initialize_failed');
-      throw err;
-    }
-
-    return waClient;
-  })();
-
-  return initPromise;
+  return restartWhatsAppClient('start');
 }
 
 async function applyWhatsAppConfigChange(enabled) {
@@ -446,7 +624,7 @@ async function applyWhatsAppConfigChange(enabled) {
     await destroyClient();
     return getWhatsAppStatus();
   }
-  startWhatsAppClient().catch((err) => console.error('whatsapp start after config', err));
+  restartWhatsAppClient('config');
   return getWhatsAppStatus();
 }
 
@@ -456,8 +634,7 @@ async function reconnectWhatsAppClient() {
     return { ok: false, error: 'WhatsApp notifications are disabled' };
   }
   lastClientError = null;
-  await destroyClient();
-  startWhatsAppClient().catch((err) => console.error('whatsapp manual reconnect', err));
+  restartWhatsAppClient('manual');
   return { ok: true, status: getWhatsAppStatus() };
 }
 
@@ -475,7 +652,7 @@ async function resetWhatsAppSession() {
   } catch (err) {
     console.error('[whatsapp] clear last connection', err);
   }
-  startWhatsAppClient().catch((err) => console.error('whatsapp start after session reset', err));
+  restartWhatsAppClient('session reset');
   return { ok: true, status: getWhatsAppStatus() };
 }
 
@@ -500,10 +677,7 @@ async function bootstrapWhatsAppOnStartup() {
     return;
   }
   console.log('[whatsapp] restoring connection on startup…');
-  await prepareSessionForLaunch();
-  startWhatsAppClient().catch((err) => {
-    console.error('[whatsapp] startup restore failed', err);
-  });
+  restartWhatsAppClient('startup');
 }
 
 async function sendCustomerWhatsApp({ type, customer, record, remainingAmount, referenceId }) {

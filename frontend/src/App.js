@@ -15,6 +15,7 @@ import PurchaseOrdersPage from './dashboard/PurchaseOrdersPage';
 import QuotationsPage from './dashboard/QuotationsPage';
 import PaymentsPage from './dashboard/PaymentsPage';
 import BankPage from './dashboard/BankPage';
+import ExpensesPage from './dashboard/ExpensesPage';
 import ProfilesPage from './dashboard/ProfilesPage';
 import PromotionsPage from './dashboard/PromotionsPage';
 import UsersPage from './dashboard/UsersPage';
@@ -207,6 +208,14 @@ function AppRoutes() {
           element={
             <DashboardAccessRoute accessKey="bank">
               <BankPage />
+            </DashboardAccessRoute>
+          }
+        />
+        <Route
+          path="expenses"
+          element={
+            <DashboardAccessRoute accessKey="expenses">
+              <ExpensesPage />
             </DashboardAccessRoute>
           }
         />

@@ -176,6 +176,13 @@ export default function SettingsPage() {
   const [paymentReceiptSaving, setPaymentReceiptSaving] = useState(false);
   const [paymentReceiptError, setPaymentReceiptError] = useState(null);
   const [paymentReceiptOk, setPaymentReceiptOk] = useState(false);
+  const [paymentHoursEnabled, setPaymentHoursEnabled] = useState(false);
+  const [paymentHoursStart, setPaymentHoursStart] = useState('08:00');
+  const [paymentHoursEnd, setPaymentHoursEnd] = useState('18:00');
+  const [paymentHoursLoading, setPaymentHoursLoading] = useState(true);
+  const [paymentHoursSaving, setPaymentHoursSaving] = useState(false);
+  const [paymentHoursError, setPaymentHoursError] = useState(null);
+  const [paymentHoursOk, setPaymentHoursOk] = useState(false);
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -280,6 +287,26 @@ export default function SettingsPage() {
     }
   }, []);
 
+  const loadPaymentHours = useCallback(async () => {
+    setPaymentHoursLoading(true);
+    setPaymentHoursError(null);
+    try {
+      const res = await fetch(`${apiBase}/api/collector-payment-hours`);
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        setPaymentHoursError(data.error || 'Failed to load collector payment hours');
+        return;
+      }
+      setPaymentHoursEnabled(Boolean(data.enabled));
+      setPaymentHoursStart(data.start || '08:00');
+      setPaymentHoursEnd(data.end || '18:00');
+    } catch {
+      setPaymentHoursError('Could not reach the server');
+    } finally {
+      setPaymentHoursLoading(false);
+    }
+  }, []);
+
   const loadStockItemUnloadPrice = useCallback(async () => {
     setStockItemUnloadPriceLoading(true);
     setStockItemUnloadPriceError(null);
@@ -305,6 +332,7 @@ export default function SettingsPage() {
     loadCollectorUnloadPrice();
     loadStockItemUnloadPrice();
     loadPaymentReceiptSettings();
+    loadPaymentHours();
   }, [
     load,
     loadBackupStatus,
@@ -312,6 +340,7 @@ export default function SettingsPage() {
     loadCollectorUnloadPrice,
     loadStockItemUnloadPrice,
     loadPaymentReceiptSettings,
+    loadPaymentHours,
   ]);
 
   const persistStockUpdateSettings = useCallback(
@@ -551,6 +580,36 @@ export default function SettingsPage() {
     }
   };
 
+  const handleSavePaymentHours = async (e) => {
+    e.preventDefault();
+    setPaymentHoursSaving(true);
+    setPaymentHoursError(null);
+    setPaymentHoursOk(false);
+    try {
+      const res = await authFetch(`${apiBase}/api/collector-payment-hours`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          enabled: Boolean(paymentHoursEnabled),
+          start: paymentHoursStart,
+          end: paymentHoursEnd,
+        }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        throw new Error(data.error || 'Could not save collector payment hours');
+      }
+      setPaymentHoursEnabled(Boolean(data.enabled));
+      setPaymentHoursStart(data.start || '08:00');
+      setPaymentHoursEnd(data.end || '18:00');
+      setPaymentHoursOk(true);
+    } catch (err) {
+      setPaymentHoursError(err.message || 'Could not save collector payment hours');
+    } finally {
+      setPaymentHoursSaving(false);
+    }
+  };
+
   const handleBackupNow = async () => {
     setBackupSending(true);
     setBackupError(null);
@@ -583,7 +642,7 @@ export default function SettingsPage() {
   return (
     <div className="space-y-6">
       <p className="text-sm text-slate-500">
-        Admin-only controls for stock update / DSR access, collector unload pricing, the 80mm Bluetooth XPrinter, and emailing a zip backup of all JSON files in the data folder.
+        Admin-only controls for stock update / DSR access, collector unload pricing, collector payment hours, the 80mm Bluetooth XPrinter, and emailing a zip backup of all JSON files in the data folder.
       </p>
 
       {stockUpdateError ? (
@@ -880,6 +939,93 @@ export default function SettingsPage() {
                 className="rounded-xl bg-indigo-600 px-4 py-2.5 text-sm font-semibold text-white shadow-md hover:bg-indigo-700 disabled:opacity-60"
               >
                 {paymentReceiptSaving ? 'Saving…' : 'Save receipt settings'}
+              </button>
+            </div>
+          </section>
+        </form>
+      )}
+
+      {paymentHoursError ? (
+        <p className="rounded-2xl bg-red-50 px-4 py-3 text-sm text-red-800 ring-1 ring-red-100" role="alert">
+          {paymentHoursError}
+        </p>
+      ) : null}
+
+      {paymentHoursLoading ? (
+        <div className="flex justify-center py-8">
+          <LoadingSpinner size="lg" />
+        </div>
+      ) : (
+        <form onSubmit={handleSavePaymentHours} className="space-y-4">
+          {paymentHoursOk ? (
+            <p className="rounded-2xl bg-emerald-50 px-4 py-3 text-sm text-emerald-800 ring-1 ring-emerald-100">
+              Collector payment hours saved.
+            </p>
+          ) : null}
+          <section className="rounded-[20px] bg-white p-5 shadow-lg shadow-slate-200/40 ring-1 ring-slate-100 sm:p-6">
+            <h2 className="text-sm font-bold text-slate-900">Collector payment open hours</h2>
+            <p className="mt-1 text-sm text-slate-500">
+              These hours apply to every collector. A payment marked inside the range is accepted immediately.
+              A payment marked outside it appears on Requests for you only, and it does not credit the customer
+              until you approve it.
+            </p>
+            <label className="mt-4 flex cursor-pointer items-start gap-3 rounded-xl bg-slate-50/90 p-4 ring-1 ring-slate-100">
+              <input
+                type="checkbox"
+                className="mt-0.5 h-4 w-4 shrink-0 rounded border-slate-300 text-indigo-600 focus:ring-indigo-500/35"
+                checked={paymentHoursEnabled}
+                onChange={(e) => {
+                  setPaymentHoursOk(false);
+                  setPaymentHoursEnabled(e.target.checked);
+                }}
+              />
+              <span className="min-w-0">
+                <span className="block text-sm font-semibold text-slate-900">
+                  Hold payments marked outside these hours
+                </span>
+                <span className="mt-1 block text-sm leading-relaxed text-slate-600">
+                  When this is on, collectors can still record a payment at any time. Outside the open hours it
+                  waits for your approval. Managers do not see those requests.
+                </span>
+              </span>
+            </label>
+            <div className="mt-4 grid gap-3 sm:grid-cols-2 sm:max-w-md">
+              <label className="block text-sm font-medium text-slate-600">
+                Open from
+                <input
+                  type="time"
+                  className={inputClass}
+                  value={paymentHoursStart}
+                  onChange={(e) => {
+                    setPaymentHoursOk(false);
+                    setPaymentHoursStart(e.target.value);
+                  }}
+                />
+              </label>
+              <label className="block text-sm font-medium text-slate-600">
+                Open until
+                <input
+                  type="time"
+                  className={inputClass}
+                  value={paymentHoursEnd}
+                  onChange={(e) => {
+                    setPaymentHoursOk(false);
+                    setPaymentHoursEnd(e.target.value);
+                  }}
+                />
+              </label>
+            </div>
+            <p className="mt-2 text-xs text-slate-500">
+              Times use Sri Lanka time. The start and end minutes are included. If the end time is earlier than
+              the start, the open window continues past midnight.
+            </p>
+            <div className="mt-4 flex justify-end">
+              <button
+                type="submit"
+                disabled={paymentHoursSaving}
+                className="rounded-xl bg-indigo-600 px-4 py-2.5 text-sm font-semibold text-white shadow-md hover:bg-indigo-700 disabled:opacity-60"
+              >
+                {paymentHoursSaving ? 'Saving…' : 'Save payment hours'}
               </button>
             </div>
           </section>

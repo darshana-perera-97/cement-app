@@ -485,7 +485,11 @@ export default function DashboardLayout() {
         ? 'DSR'
         : getStaffRole() === 'Manager'
           ? 'Manager'
-          : 'Staff';
+          : getStaffRole() === 'Unloader'
+            ? 'Unloader'
+            : getStaffRole() === 'Supplier'
+              ? 'Supplier'
+              : 'Staff';
 
   const renderSidebarFooter = () => (
     <>

@@ -11,6 +11,7 @@ export const MANAGER_ACCESS_OPTIONS = [
   { key: 'returns', label: 'Returns' },
   { key: 'payments', label: 'Payments' },
   { key: 'bank', label: 'Cash Book' },
+  { key: 'expenses', label: 'Expenses' },
   { key: 'profiles', label: 'Profiles' },
   { key: 'promotions', label: 'Promotions' },
   { key: 'messages', label: 'Messages' },
@@ -26,6 +27,7 @@ export const COLLECTOR_ACCESS_KEYS = [
   'pending-cheques',
   'overdue-bills',
   'pending-bills',
+  'bills',
   'payments',
   'reports',
 ];
@@ -45,6 +47,7 @@ export const DASHBOARD_ROUTE_ACCESS = {
   returns: 'returns',
   payments: 'payments',
   bank: 'bank',
+  expenses: 'expenses',
   profiles: 'profiles',
   promotions: 'promotions',
   messages: 'messages',
@@ -156,6 +159,12 @@ export const DASHBOARD_NAV = [
     label: 'Cash Book',
     icon: 'bank',
     accessKey: 'bank',
+  },
+  {
+    to: '/dashboard/expenses',
+    label: 'Expenses',
+    icon: 'cash-out',
+    accessKey: 'expenses',
   },
   {
     to: '/dashboard/profiles',

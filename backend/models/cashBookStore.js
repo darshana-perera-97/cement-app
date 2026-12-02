@@ -265,11 +265,19 @@ function validateCreateBody(body, { staffById, lorryById, bankAccountById } = {}
   if (category === 'other') {
     if (!description) return { error: 'Description is required' };
     const staffUserId = String(body.staffUserId ?? '').trim();
+    const lorryId = String(body.lorryId ?? '').trim();
+    if (staffUserId && lorryId) return { error: 'Choose either a person or a lorry' };
     if (staffUserId) {
       const staff = staffById?.get(staffUserId);
       if (!staff) return { error: 'Selected person was not found' };
       payload.staffUserId = staffUserId;
       payload.staffName = String(staff.name || '').trim() || staffUserId;
+    }
+    if (lorryId) {
+      const lorry = lorryById?.get(lorryId);
+      if (!lorry) return { error: 'Selected lorry was not found' };
+      payload.lorryId = lorryId;
+      payload.vehicleNumber = String(lorry.number || '').trim();
     }
   }
 

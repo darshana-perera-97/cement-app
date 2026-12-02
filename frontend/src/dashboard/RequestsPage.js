@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { Navigate } from 'react-router-dom';
 import { getApiBase } from '../apiBase';
-import { authFetch, getUsername, isManagerOrAdmin } from '../auth';
+import { authFetch, getUsername, isAdmin, isManagerOrAdmin } from '../auth';
 import { usePrinter } from '../printer/PrinterProvider';
 import { useBagProducts } from './BagProductsContext';
 import {
@@ -71,6 +71,12 @@ function bankAccountSnapLabel(snap, fallbackId = '') {
 
 function paymentRequestSummary(row) {
   const parts = [];
+  if (row?.outsideOpenHours) {
+    const when = String(row.recordedTime || '').trim();
+    const window =
+      row.openHoursStart && row.openHoursEnd ? ` · open ${row.openHoursStart}–${row.openHoursEnd}` : '';
+    parts.push(when ? `Marked ${when}${window}` : `Marked outside open hours${window}`);
+  }
   const cdmDeposits = getPaymentCdmDeposits(row);
   const onlineTransfers = getPaymentOnlineTransfers(row);
   for (const d of cdmDeposits) {
@@ -289,6 +295,8 @@ export default function RequestsPage() {
       if (r.requestKind === 'unload' && collectorHasPricedUnload(r) && !visiblePriceChange) {
         return false;
       }
+      if (r.requestKind === 'payment' && r.outsideOpenHours && !isAdmin()) return false;
+      if (typeFilter === 'outside_hours' && !(r.requestKind === 'payment' && r.outsideOpenHours)) return false;
       if (typeFilter === 'payment' && r.requestKind !== 'payment') return false;
       if (typeFilter === 'billing_price' && r.requestKind !== 'billing') return false;
       if (typeFilter === 'unload' && (r.requestKind !== 'unload' || visiblePriceChange)) return false;
@@ -554,7 +562,10 @@ export default function RequestsPage() {
         <p className="mt-1 text-sm text-slate-500">
           Driver unload submissions
           {stockItemUnloadPriceEnabled ? ', unload price changes, billing price changes,' : ''} and CDM / online transfer
-          payments waiting for manager approval.
+          payments waiting for approval.
+          {isAdmin()
+            ? ' Collector payments marked outside open hours are listed here for you to accept.'
+            : ''}
         </p>
       </div>
 
@@ -587,6 +598,7 @@ export default function RequestsPage() {
               <option value="billing_price">Billing price change</option>
             ) : null}
             <option value="payment">Payment approval</option>
+            {isAdmin() ? <option value="outside_hours">Outside open hours</option> : null}
           </select>
         </label>
         <label className={filterLabelNarrow}>
@@ -784,7 +796,9 @@ export default function RequestsPage() {
               <>
                 <h2 className="text-lg font-bold text-slate-900">Approve payment?</h2>
                 <p className="mt-1 text-sm text-slate-500">
-                  Review the payment evidence below. Approving will credit the customer and the selected bank account.
+                  {approveRow.outsideOpenHours
+                    ? 'This payment was marked outside collector open hours. Approving accepts it and credits the customer.'
+                    : 'Review the payment evidence below. Approving will credit the customer and the selected bank account.'}
                 </p>
 
                 <dl className="mt-4 grid gap-2 rounded-xl bg-slate-50 p-4 text-sm">
@@ -804,6 +818,17 @@ export default function RequestsPage() {
                     <dt className="text-slate-500">Recorded by</dt>
                     <dd className="text-slate-800">{approveRow.recordedBy || '—'}</dd>
                   </div>
+                  {approveRow.outsideOpenHours ? (
+                    <div className="flex justify-between gap-4">
+                      <dt className="text-slate-500">Marked at</dt>
+                      <dd className="font-semibold tabular-nums text-amber-800">
+                        {approveRow.recordedTime || '—'}
+                        {approveRow.openHoursStart && approveRow.openHoursEnd
+                          ? ` · open ${approveRow.openHoursStart}–${approveRow.openHoursEnd}`
+                          : ''}
+                      </dd>
+                    </div>
+                  ) : null}
                 </dl>
 
                 <div className="mt-4 space-y-2">

@@ -28,6 +28,8 @@ const apiBase = getApiBase();
 const GROUPS = [
   { id: 'users', label: 'Users' },
   { id: 'drivers', label: 'Drivers' },
+  { id: 'unloaders', label: 'Unloaders' },
+  { id: 'suppliers', label: 'Suppliers' },
   { id: 'lorries', label: 'Lorries' },
 ];
 
@@ -80,13 +82,30 @@ function isDriverRole(role) {
   return String(role ?? '').trim() === 'Driver';
 }
 
+function isUnloaderRole(role) {
+  return String(role ?? '').trim() === 'Unloader';
+}
+
+function isSupplierRole(role) {
+  return String(role ?? '').trim() === 'Supplier';
+}
+
+function isDashboardUserRole(role) {
+  return !isDriverRole(role) && !isUnloaderRole(role) && !isSupplierRole(role);
+}
+
 function normalizeGroup(group) {
-  if (group === 'drivers' || group === 'lorries') return group;
+  if (group === 'drivers' || group === 'unloaders' || group === 'suppliers' || group === 'lorries') {
+    return group;
+  }
   return 'users';
 }
 
 function groupFromPerson(person) {
-  return isDriverRole(person?.role) ? 'drivers' : 'users';
+  if (isDriverRole(person?.role)) return 'drivers';
+  if (isUnloaderRole(person?.role)) return 'unloaders';
+  if (isSupplierRole(person?.role)) return 'suppliers';
+  return 'users';
 }
 
 function groupPath(group, profileId = '') {
@@ -99,6 +118,8 @@ function groupPath(group, profileId = '') {
 
 function groupNoun(group) {
   if (group === 'drivers') return 'drivers';
+  if (group === 'unloaders') return 'unloaders';
+  if (group === 'suppliers') return 'suppliers';
   if (group === 'lorries') return 'lorries';
   return 'users';
 }
@@ -341,6 +362,8 @@ function ProfileExpenseModal({ open, category, person, lorry, lastMeter, onClose
 function countNoun(group, count) {
   if (group === 'lorries') return count === 1 ? 'lorry' : 'lorries';
   if (group === 'drivers') return count === 1 ? 'driver' : 'drivers';
+  if (group === 'unloaders') return count === 1 ? 'unloader' : 'unloaders';
+  if (group === 'suppliers') return count === 1 ? 'supplier' : 'suppliers';
   return count === 1 ? 'user' : 'users';
 }
 
@@ -639,7 +662,212 @@ function ExpenseHistory({ expenses, typeOptions, personId }) {
   );
 }
 
-function ProfileDetail({ title, subtitle, facts, expenses, group, typeOptions, actions, profileId, onBack, onAddExpense }) {
+function SettleCreditModal({ expense, onClose, onSaved }) {
+  const [form, setForm] = useState({
+    date: todayYmdLocal(),
+    paymentMethod: 'cash',
+    bankAccountId: '',
+    chequeNumber: '',
+    chequeDate: todayYmdLocal(),
+  });
+  const [bankAccounts, setBankAccounts] = useState([]);
+  const [saving, setSaving] = useState(false);
+  const [saveError, setSaveError] = useState(null);
+
+  useEffect(() => {
+    if (!expense) return;
+    setForm({
+      date: todayYmdLocal(),
+      paymentMethod: 'cash',
+      bankAccountId: '',
+      chequeNumber: '',
+      chequeDate: todayYmdLocal(),
+    });
+    setSaveError(null);
+    let cancelled = false;
+    fetch(`${apiBase}/api/shop`)
+      .then((res) => (res.ok ? res.json() : {}))
+      .then((data) => {
+        if (!cancelled) setBankAccounts(Array.isArray(data.bankAccounts) ? data.bankAccounts : []);
+      })
+      .catch(() => {
+        if (!cancelled) setBankAccounts([]);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [expense]);
+
+  if (!expense) return null;
+  const paysFromBank = form.paymentMethod === 'bank_transfer' || form.paymentMethod === 'cheque';
+
+  const handleSubmit = async (e) => {
+    e.preventDefault();
+    const settledBy = getUsername().trim();
+    if (!settledBy) {
+      setSaveError('Sign in to settle this expense.');
+      return;
+    }
+    setSaving(true);
+    setSaveError(null);
+    try {
+      const body = {
+        date: form.date,
+        paymentMethod: form.paymentMethod,
+        settledBy,
+      };
+      if (paysFromBank) {
+        body.bankAccountIds = form.bankAccountId ? [form.bankAccountId] : [];
+        body.chequeNumber = form.chequeNumber.trim();
+        body.chequeDate = form.chequeDate;
+      }
+      const res = await fetch(`${apiBase}/api/expenses/${encodeURIComponent(expense.id)}/settle`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(body),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        setSaveError(data.error || 'Could not settle');
+        return;
+      }
+      onSaved?.(data);
+      onClose();
+    } catch {
+      setSaveError('Could not reach server');
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  return (
+    <div
+      className="fixed inset-0 z-[100] flex items-end justify-center p-0 sm:items-center sm:p-4"
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="settle-credit-title"
+    >
+      <ModalBackdrop onClose={onClose} />
+      <div className={modalPanelClassMd}>
+        <h2 id="settle-credit-title" className="text-lg font-bold text-slate-900">
+          Settle credit
+        </h2>
+        <p className="mt-1 text-sm text-slate-500">{expense.description}</p>
+        <p className="mt-1 text-sm font-semibold tabular-nums text-slate-900">{money(expense.amount)}</p>
+        <form className="mt-5 space-y-4" onSubmit={handleSubmit}>
+          {saveError ? (
+            <p className="rounded-xl bg-red-50 px-3 py-2 text-sm text-red-800 ring-1 ring-red-100">{saveError}</p>
+          ) : null}
+          <div className="grid gap-3 sm:grid-cols-2">
+            <label className="block text-sm font-medium text-slate-600">
+              Date
+              <input
+                type="date"
+                required
+                value={form.date}
+                onChange={(e) => setForm((f) => ({ ...f, date: e.target.value }))}
+                className={fieldClass}
+                disabled={saving}
+              />
+            </label>
+            <label className="block text-sm font-medium text-slate-600">
+              Pay with
+              <select
+                required
+                value={form.paymentMethod}
+                onChange={(e) => setForm((f) => ({ ...f, paymentMethod: e.target.value }))}
+                className={fieldClass}
+                disabled={saving}
+              >
+                <option value="cash">Cash</option>
+                <option value="bank_transfer">Bank transfer</option>
+                <option value="cheque">Cheque</option>
+              </select>
+            </label>
+          </div>
+          {paysFromBank ? (
+            <>
+              <label className="block text-sm font-medium text-slate-600">
+                Bank account
+                <select
+                  required
+                  value={form.bankAccountId}
+                  onChange={(e) => setForm((f) => ({ ...f, bankAccountId: e.target.value }))}
+                  className={fieldClass}
+                  disabled={saving}
+                >
+                  <option value="">Select account…</option>
+                  {bankAccounts.map((a) => (
+                    <option key={a.id} value={a.id}>
+                      {String(a.nickName || a.bank || 'Account').trim()}
+                      {a.accountNumber ? ` · ${a.accountNumber}` : ''}
+                    </option>
+                  ))}
+                </select>
+              </label>
+              <div className="grid gap-3 sm:grid-cols-2">
+                <label className="block text-sm font-medium text-slate-600">
+                  {form.paymentMethod === 'cheque' ? 'Cheque number' : 'Reference'}
+                  <input
+                    type="text"
+                    required={form.paymentMethod === 'cheque'}
+                    value={form.chequeNumber}
+                    onChange={(e) => setForm((f) => ({ ...f, chequeNumber: e.target.value }))}
+                    className={fieldClass}
+                    disabled={saving}
+                  />
+                </label>
+                <label className="block text-sm font-medium text-slate-600">
+                  {form.paymentMethod === 'cheque' ? 'Cheque date' : 'Transfer date'}
+                  <input
+                    type="date"
+                    required
+                    value={form.chequeDate}
+                    onChange={(e) => setForm((f) => ({ ...f, chequeDate: e.target.value }))}
+                    className={fieldClass}
+                    disabled={saving}
+                  />
+                </label>
+              </div>
+            </>
+          ) : null}
+          <div className="flex flex-col-reverse gap-2 sm:flex-row sm:justify-end">
+            <button
+              type="button"
+              onClick={onClose}
+              className="rounded-xl border border-slate-200 bg-white px-4 py-2.5 text-sm font-semibold text-slate-700 hover:bg-slate-50"
+              disabled={saving}
+            >
+              Cancel
+            </button>
+            <button
+              type="submit"
+              disabled={saving}
+              className="rounded-xl bg-indigo-600 px-4 py-2.5 text-sm font-semibold text-white shadow-sm hover:bg-indigo-700 disabled:opacity-60"
+            >
+              {saving ? 'Saving…' : 'Settle'}
+            </button>
+          </div>
+        </form>
+      </div>
+    </div>
+  );
+}
+
+function ProfileDetail({
+  title,
+  subtitle,
+  facts,
+  expenses,
+  creditExpenses = [],
+  group,
+  typeOptions,
+  actions,
+  profileId,
+  onBack,
+  onAddExpense,
+  onSettleCredit,
+}) {
   const allTotal = expenseTotal(expenses);
 
   return (
@@ -708,6 +936,39 @@ function ProfileDetail({ title, subtitle, facts, expenses, group, typeOptions, a
         </div>
       </div>
 
+      {creditExpenses.length > 0 ? (
+        <div className="rounded-[20px] bg-white p-4 shadow-lg shadow-slate-200/40 ring-1 ring-amber-100 sm:p-5">
+          <div className="flex flex-col gap-1 sm:flex-row sm:items-end sm:justify-between">
+            <div>
+              <h3 className="text-sm font-bold text-slate-900">Credit to settle</h3>
+              <p className="mt-1 text-xs text-slate-500">
+                These expenses were recorded on credit. Settle each one with cash, a bank transfer, or a cheque.
+              </p>
+            </div>
+            <p className="text-sm font-bold tabular-nums text-amber-800">{money(expenseTotal(creditExpenses))}</p>
+          </div>
+          <ul className="mt-4 divide-y divide-slate-100">
+            {creditExpenses.map((entry) => (
+              <li key={entry.id} className="flex flex-col gap-2 py-3 sm:flex-row sm:items-center sm:justify-between">
+                <div className="min-w-0">
+                  <p className="text-sm font-semibold text-slate-900">{entry.description}</p>
+                  <p className="text-xs text-slate-500">
+                    {formatDisplayDate(entry.date)} · {money(entry.amount)}
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => onSettleCredit(entry)}
+                  className="inline-flex items-center justify-center rounded-xl bg-amber-600 px-3 py-2 text-xs font-semibold text-white shadow-sm hover:bg-amber-700"
+                >
+                  Settle
+                </button>
+              </li>
+            ))}
+          </ul>
+        </div>
+      ) : null}
+
       <ExpenseHistory expenses={expenses} typeOptions={typeOptions} personId={profileId} />
     </div>
   );
@@ -724,6 +985,8 @@ export default function ProfilesPage() {
   const [error, setError] = useState(null);
   const [search, setSearch] = useState('');
   const [expenseModal, setExpenseModal] = useState(null);
+  const [creditExpenses, setCreditExpenses] = useState([]);
+  const [settleTarget, setSettleTarget] = useState(null);
 
   const requestedGroup = normalizeGroup(searchParams.get('group'));
   const profileId = String(staffId ?? '').trim();
@@ -732,10 +995,11 @@ export default function ProfilesPage() {
     setLoading(true);
     setError(null);
     try {
-      const [staffRes, entriesRes, lorryRes] = await Promise.all([
+      const [staffRes, entriesRes, lorryRes, creditRes] = await Promise.all([
         fetch(`${apiBase}/api/staff`),
         fetch(`${apiBase}/api/cash-book-entries`),
         fetch(`${apiBase}/api/lorries`),
+        fetch(`${apiBase}/api/expenses?status=credit`),
       ]);
       if (!staffRes.ok) throw new Error('Failed to load staff');
       if (!entriesRes.ok) throw new Error('Failed to load expenses');
@@ -743,14 +1007,17 @@ export default function ProfilesPage() {
       const staffData = await staffRes.json();
       const entriesData = await entriesRes.json();
       const lorryData = await lorryRes.json();
+      const creditData = creditRes.ok ? await creditRes.json() : [];
       setStaff(Array.isArray(staffData) ? staffData : []);
       setEntries(Array.isArray(entriesData) ? entriesData.filter(isActiveExpense) : []);
       setLorries(Array.isArray(lorryData) ? lorryData : []);
+      setCreditExpenses(Array.isArray(creditData) ? creditData.filter((e) => e.status === 'credit') : []);
     } catch (e) {
       setError(e.message || 'Could not load data');
       setStaff([]);
       setEntries([]);
       setLorries([]);
+      setCreditExpenses([]);
     } finally {
       setLoading(false);
     }
@@ -795,8 +1062,10 @@ export default function ProfilesPage() {
       ? 'lorries'
       : requestedGroup;
 
-  const userCount = staff.filter((p) => !isDriverRole(p.role)).length;
+  const userCount = staff.filter((p) => isDashboardUserRole(p.role)).length;
   const driverCount = staff.filter((p) => isDriverRole(p.role)).length;
+  const unloaderCount = staff.filter((p) => isUnloaderRole(p.role)).length;
+  const supplierCount = staff.filter((p) => isSupplierRole(p.role)).length;
   const lorryCount = lorries.length;
 
   const listRows = useMemo(() => {
@@ -810,9 +1079,12 @@ export default function ProfilesPage() {
         searchParts: [l.number, l.note, l.id],
       }));
     }
-    const people = staff.filter((p) =>
-      requestedGroup === 'drivers' ? isDriverRole(p.role) : !isDriverRole(p.role),
-    );
+    const people = staff.filter((p) => {
+      if (requestedGroup === 'drivers') return isDriverRole(p.role);
+      if (requestedGroup === 'unloaders') return isUnloaderRole(p.role);
+      if (requestedGroup === 'suppliers') return isSupplierRole(p.role);
+      return isDashboardUserRole(p.role);
+    });
     return people.map((p) => ({
       id: p.id,
       title: p.name,
@@ -825,13 +1097,19 @@ export default function ProfilesPage() {
 
   const personExpenses = selectedPerson ? expensesByStaff.get(selectedPerson.id) || [] : [];
   const lorryExpenses = selectedLorry ? expensesByLorry.get(selectedLorry.id) || [] : [];
+  const personCredits = selectedPerson
+    ? creditExpenses.filter((e) => e.staffUserId === selectedPerson.id)
+    : [];
+  const lorryCredits = selectedLorry
+    ? creditExpenses.filter((e) => e.lorryId === selectedLorry.id)
+    : [];
   const lastMeter = selectedLorry ? lastMeterReading(lorryExpenses) : null;
 
   return (
     <div className="space-y-5">
       <p className="text-sm text-slate-500">
-        Expense profiles for dashboard users, drivers, and lorries. Salary and other costs for people, and
-        fuel and maintenance for lorries, are recorded as cash-out entries in the Cash Book.
+        Expense profiles for dashboard users, drivers, unloaders, suppliers, and lorries. Salary and other
+        costs for people, and fuel and maintenance for lorries, are recorded as cash-out entries in the Cash Book.
       </p>
 
       {!profileId ? (
@@ -840,10 +1118,19 @@ export default function ProfilesPage() {
           role="tablist"
           aria-label="Profile groups"
         >
-          <div className="grid grid-cols-3 gap-1.5 sm:gap-2">
+          <div className="grid grid-cols-2 gap-1.5 sm:grid-cols-3 sm:gap-2 lg:grid-cols-5">
             {GROUPS.map(({ id, label }) => {
               const active = requestedGroup === id;
-              const count = id === 'drivers' ? driverCount : id === 'lorries' ? lorryCount : userCount;
+              const count =
+                id === 'drivers'
+                  ? driverCount
+                  : id === 'unloaders'
+                    ? unloaderCount
+                    : id === 'suppliers'
+                      ? supplierCount
+                      : id === 'lorries'
+                        ? lorryCount
+                        : userCount;
               return (
                 <button
                   key={id}
@@ -905,6 +1192,7 @@ export default function ProfilesPage() {
             },
           ]}
           expenses={personExpenses}
+          creditExpenses={personCredits}
           group={group}
           typeOptions={PERSON_EXPENSE_TYPES}
           actions={[
@@ -914,6 +1202,7 @@ export default function ProfilesPage() {
           profileId={selectedPerson.id}
           onBack={() => navigate(groupPath(group))}
           onAddExpense={(category) => setExpenseModal(category)}
+          onSettleCredit={(entry) => setSettleTarget(entry)}
         />
       ) : selectedLorry ? (
         <ProfileDetail
@@ -924,6 +1213,7 @@ export default function ProfilesPage() {
             { label: 'Last meter', value: lastMeter != null ? String(lastMeter) : '—' },
           ]}
           expenses={lorryExpenses}
+          creditExpenses={lorryCredits}
           group="lorries"
           typeOptions={LORRY_EXPENSE_TYPES}
           actions={[
@@ -933,6 +1223,7 @@ export default function ProfilesPage() {
           profileId={selectedLorry.id}
           onBack={() => navigate(groupPath('lorries'))}
           onAddExpense={(category) => setExpenseModal(category)}
+          onSettleCredit={(entry) => setSettleTarget(entry)}
         />
       ) : (
         <ProfileList
@@ -946,17 +1237,29 @@ export default function ProfilesPage() {
               ? 'No lorries yet. Add lorries under Shop → Lorries.'
               : requestedGroup === 'drivers'
                 ? 'No drivers yet. Add driver accounts on the Users page.'
-                : 'No users yet. Add manager or collector accounts on the Users page.'
+                : requestedGroup === 'unloaders'
+                  ? 'No unloaders yet. Add unloader accounts on the Users page.'
+                  : requestedGroup === 'suppliers'
+                    ? 'No suppliers yet. Add supplier accounts on the Users page.'
+                    : 'No users yet. Add manager or collector accounts on the Users page.'
           }
           searchPlaceholder={
             requestedGroup === 'lorries'
               ? 'Number, note…'
               : requestedGroup === 'drivers'
                 ? 'Name, license, contact…'
-                : 'Name, role, contact…'
+                : requestedGroup === 'unloaders' || requestedGroup === 'suppliers'
+                  ? 'Name, contact…'
+                  : 'Name, role, contact…'
           }
         />
       )}
+
+      <SettleCreditModal
+        expense={settleTarget}
+        onClose={() => setSettleTarget(null)}
+        onSaved={() => load()}
+      />
 
       <ProfileExpenseModal
         open={Boolean(expenseModal && (selectedPerson || selectedLorry))}

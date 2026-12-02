@@ -23,7 +23,7 @@ import {
 import RowDetailModal, { detailRowAttrs } from './RowDetailModal';
 import { ALL_MANAGER_ACCESS_KEYS, MANAGER_ACCESS_OPTIONS } from './navConfig';
 
-const BASE_USER_ROLES = ['Admin', 'Manager', 'Driver', 'Collector'];
+const BASE_USER_ROLES = ['Admin', 'Manager', 'Driver', 'Collector', 'Unloader', 'Supplier'];
 
 function rolesForForm(stockUpdateEnabled, currentRole = '') {
   const roles = [...BASE_USER_ROLES];
@@ -161,8 +161,12 @@ export default function UsersPage() {
         contact: form.contact.trim(),
         nic: form.nic.trim(),
         driverLicense: form.role === 'Driver' ? form.driverLicense.trim() : '',
-        password: form.password,
       };
+      if (form.role === 'Unloader' || form.role === 'Supplier') {
+        payload.password = '';
+      } else {
+        payload.password = form.password;
+      }
       if (form.role === 'Manager') {
         payload.access = form.access;
       }
@@ -211,6 +215,7 @@ export default function UsersPage() {
 
   const selfName = (getUsername() || '').trim().toLowerCase();
   const isEdit = modalMode === 'edit';
+  const skipsLogin = form.role === 'Unloader' || form.role === 'Supplier';
 
   const toggleAccess = (key) => {
     setForm((f) => ({
@@ -396,9 +401,11 @@ export default function UsersPage() {
               {isEdit ? 'Edit user' : 'Add user'}
             </h2>
             <p className="mt-1 text-xs text-slate-500">
-              {isEdit
-                ? 'Update details below. Use Show to view the password. Changing it updates their sign-in password.'
-                : 'Users sign in with their NIC and password. Admins get full system access. Password must be at least 6 characters.'}
+              {skipsLogin
+                ? 'Unloaders and suppliers are profiles only. They do not sign in, so no password is needed.'
+                : isEdit
+                  ? 'Update details below. Use Show to view the password. Changing it updates their sign-in password.'
+                  : 'Users sign in with their NIC and password. Admins get full system access. Password must be at least 6 characters.'}
             </p>
             <form className="mt-5 space-y-4" onSubmit={handleSubmit}>
               {saveError ? (
@@ -523,6 +530,7 @@ export default function UsersPage() {
                   ) : null}
                 </fieldset>
               ) : null}
+              {skipsLogin ? null : (
               <div>
                 <div className="flex items-center justify-between gap-2">
                   <label className="block text-sm font-medium text-slate-600" htmlFor="nu-password">
@@ -554,6 +562,7 @@ export default function UsersPage() {
                   </p>
                 ) : null}
               </div>
+              )}
               <div className="flex justify-end gap-2 pt-2">
                 <button
                   type="button"

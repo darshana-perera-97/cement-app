@@ -29,6 +29,7 @@ function titleForPath(pathname, brand) {
     { test: (p) => p === '/dashboard/returns', title: `Returns — ${brand}` },
     { test: (p) => p === '/dashboard/payments', title: `Payments — ${brand}` },
     { test: (p) => p === '/dashboard/bank', title: `Bank — ${brand}` },
+    { test: (p) => p === '/dashboard/expenses', title: `Expenses — ${brand}` },
     {
       test: (p) => p.startsWith('/dashboard/profiles/'),
       title: `Profile expenses — ${brand}`,

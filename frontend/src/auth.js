@@ -240,7 +240,10 @@ export async function refreshSessionFromServer(apiBase) {
   try {
     const res = await authFetch(`${root}/api/me`);
     if (!res.ok) {
-      if (res.status === 403 && isDsr()) {
+      if (
+        res.status === 403 &&
+        (isDsr() || getStaffRole() === 'Unloader' || getStaffRole() === 'Supplier')
+      ) {
         clearAuth();
       }
       return;

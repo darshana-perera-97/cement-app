@@ -82,6 +82,11 @@ const {
   writePaymentReceiptSettings,
 } = require('./models/paymentReceiptSettingsStore');
 const {
+  readCollectorPaymentHoursSettings,
+  writeCollectorPaymentHoursSettings,
+  collectorMarkedOutsideOpenHours,
+} = require('./models/collectorPaymentHoursSettingsStore');
+const {
   isSmtpConfigured,
   sendDataBackupEmail,
   startBackupScheduler,
@@ -340,6 +345,8 @@ const {
   getPaymentOnlineTransfers,
   isPaymentApprovalPending,
   isPaymentCreditActive,
+  isOutsideOpenHoursHold,
+  isPaymentRequestVisibleTo,
 } = require('./models/paymentOtherMethods');
 const {
   readPayments,
@@ -497,6 +504,13 @@ const {
   markCompanyChequeDeposited,
   CATEGORIES: CASH_BOOK_CATEGORIES,
 } = require('./models/cashBookStore');
+const {
+  readExpenses,
+  writeExpenses,
+  normalizeExpense,
+  validateExpenseCreate,
+  validateExpenseSettlement,
+} = require('./models/expensesStore');
 const {
   readBankGuarantees,
   writeBankGuarantees,
@@ -747,6 +761,33 @@ app.put('/api/payment-receipt-settings', async (req, res) => {
   } catch (e) {
     console.error(e);
     res.status(500).json({ error: 'Failed to save payment receipt settings' });
+  }
+});
+
+app.get('/api/collector-payment-hours', async (req, res) => {
+  try {
+    const settings = await readCollectorPaymentHoursSettings();
+    res.json(settings);
+  } catch (e) {
+    console.error(e);
+    res.status(500).json({ error: 'Failed to load collector payment hours' });
+  }
+});
+
+app.put('/api/collector-payment-hours', async (req, res) => {
+  const auth = getAuthFromRequest(req);
+  if (!auth) {
+    return res.status(401).json({ error: 'Sign in again as admin to change collector payment hours' });
+  }
+  if (auth.role !== 'admin') {
+    return res.status(403).json({ error: 'Only the admin can change collector payment hours' });
+  }
+  try {
+    const settings = await writeCollectorPaymentHoursSettings(req.body || {});
+    res.json(settings);
+  } catch (e) {
+    console.error(e);
+    res.status(500).json({ error: 'Failed to save collector payment hours' });
   }
 });
 
@@ -2477,6 +2518,162 @@ app.post('/api/cash-book-entries', async (req, res) => {
   }
 });
 
+async function appendPaidExpenseCashBook(body, maps) {
+  const validated = validateCreateBody(
+    {
+      ...body,
+      category: 'other',
+    },
+    maps,
+  );
+  if (validated.error) return { error: validated.error };
+  const entries = await readCashBookEntries();
+  const row = normalizeEntry({
+    id: `cbe-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`,
+    ...validated.payload,
+    createdAt: new Date().toISOString(),
+  });
+  entries.push(row);
+  await writeCashBookEntries(entries);
+  return { entry: row };
+}
+
+function paymentSnapshotFromCashBook(entry) {
+  const snapshot = {};
+  if (Array.isArray(entry.bankAccountIds) && entry.bankAccountIds.length > 0) {
+    snapshot.bankAccountIds = entry.bankAccountIds;
+  }
+  if (Array.isArray(entry.bankAccounts) && entry.bankAccounts.length > 0) {
+    snapshot.bankAccounts = entry.bankAccounts;
+  }
+  if (entry.chequeNumber) snapshot.chequeNumber = entry.chequeNumber;
+  if (entry.chequeDate) snapshot.chequeDate = entry.chequeDate;
+  return snapshot;
+}
+
+app.get('/api/expenses', async (req, res) => {
+  try {
+    const staffUserId = String(req.query.staffUserId ?? '').trim();
+    const lorryId = String(req.query.lorryId ?? '').trim();
+    const status = String(req.query.status ?? '').trim();
+    let rows = await readExpenses();
+    if (staffUserId) rows = rows.filter((r) => String(r.staffUserId ?? '') === staffUserId);
+    if (lorryId) rows = rows.filter((r) => String(r.lorryId ?? '') === lorryId);
+    if (status) rows = rows.filter((r) => r.status === status);
+    rows.sort((a, b) => {
+      const d = String(b.date || '').localeCompare(String(a.date || ''));
+      if (d !== 0) return d;
+      return String(b.createdAt || '').localeCompare(String(a.createdAt || ''));
+    });
+    res.json(rows);
+  } catch (e) {
+    console.error(e);
+    res.status(500).json({ error: 'Failed to read expenses' });
+  }
+});
+
+app.post('/api/expenses', async (req, res) => {
+  try {
+    const body = req.body || {};
+    const [users, lorries, shop] = await Promise.all([readUsers(), readLorries(), readShopData()]);
+    const staffById = new Map(users.map((u) => [u.id, u]));
+    const lorryById = new Map(lorries.map((l) => [l.id, l]));
+    const bankAccountById = new Map((shop.bankAccounts || []).map((a) => [a.id, a]));
+    const validated = validateExpenseCreate(body, { staffById, lorryById });
+    if (validated.error) return res.status(400).json({ error: validated.error });
+
+    let cashBookEntry = null;
+    if (validated.payload.paymentMethod !== 'credit') {
+      const paid = await appendPaidExpenseCashBook(
+        {
+          ...body,
+          recordedBy: validated.payload.recordedBy,
+          date: validated.payload.date,
+          amount: validated.payload.amount,
+          description: validated.payload.description || 'Expense',
+          staffUserId: validated.payload.staffUserId,
+          lorryId: validated.payload.lorryId,
+          paymentMethod: validated.payload.paymentMethod,
+        },
+        { staffById, lorryById, bankAccountById },
+      );
+      if (paid.error) return res.status(400).json({ error: paid.error });
+      cashBookEntry = paid.entry;
+    }
+
+    const expenses = await readExpenses();
+    const row = normalizeExpense({
+      id: `exp-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`,
+      ...validated.payload,
+      ...(cashBookEntry ? paymentSnapshotFromCashBook(cashBookEntry) : {}),
+      cashBookEntryId: cashBookEntry ? cashBookEntry.id : '',
+      createdAt: new Date().toISOString(),
+    });
+    expenses.push(row);
+    await writeExpenses(expenses);
+    res.status(201).json(row);
+  } catch (e) {
+    console.error(e);
+    res.status(500).json({ error: 'Failed to save expense' });
+  }
+});
+
+app.post('/api/expenses/:id/settle', async (req, res) => {
+  try {
+    const id = String(req.params.id ?? '').trim();
+    const body = req.body || {};
+    const expenses = await readExpenses();
+    const idx = expenses.findIndex((e) => e.id === id);
+    if (idx < 0) return res.status(404).json({ error: 'Expense not found' });
+    const current = expenses[idx];
+    if (current.status !== 'credit') {
+      return res.status(400).json({ error: 'Only a credit expense can be settled' });
+    }
+    const settlement = validateExpenseSettlement(body);
+    if (settlement.error) return res.status(400).json({ error: settlement.error });
+
+    const [users, lorries, shop] = await Promise.all([readUsers(), readLorries(), readShopData()]);
+    const staffById = new Map(users.map((u) => [u.id, u]));
+    const lorryById = new Map(lorries.map((l) => [l.id, l]));
+    const bankAccountById = new Map((shop.bankAccounts || []).map((a) => [a.id, a]));
+    const paid = await appendPaidExpenseCashBook(
+      {
+        recordedBy: settlement.payload.settledBy,
+        date: settlement.payload.date,
+        amount: current.amount,
+        description: current.description || 'Expense',
+        staffUserId: current.staffUserId,
+        lorryId: current.lorryId,
+        paymentMethod: settlement.payload.paymentMethod,
+        bankAccountIds: body.bankAccountIds,
+        chequeNumber: body.chequeNumber,
+        chequeDate: body.chequeDate || settlement.payload.date,
+      },
+      { staffById, lorryById, bankAccountById },
+    );
+    if (paid.error) return res.status(400).json({ error: paid.error });
+
+    const next = normalizeExpense({
+      ...current,
+      status: 'settled',
+      settlement: {
+        date: settlement.payload.date,
+        paymentMethod: settlement.payload.paymentMethod,
+        settledBy: settlement.payload.settledBy,
+        settledAt: new Date().toISOString(),
+        cashBookEntryId: paid.entry.id,
+        ...paymentSnapshotFromCashBook(paid.entry),
+      },
+    });
+    expenses[idx] = next;
+    await writeExpenses(expenses);
+    res.json(next);
+  } catch (e) {
+    console.error(e);
+    res.status(500).json({ error: 'Failed to settle expense' });
+  }
+});
+
 app.get('/api/bank-guarantees', async (req, res) => {
   try {
     const from = String(req.query.from ?? '').trim().slice(0, 10);
@@ -2783,6 +2980,7 @@ app.get('/api/overdue-bills', async (req, res) => {
  */
 app.get('/api/pending-bills', async (req, res) => {
   try {
+    const auth = getAuthFromRequest(req);
     const [customers, bills, payments, overdueDates, promotions, returnsRows] = await Promise.all([
       readCustomers(),
       readBills(),
@@ -2791,7 +2989,9 @@ app.get('/api/pending-bills', async (req, res) => {
       readPromotions(),
       readReturns(),
     ]);
-    res.json(collectPendingBillRows(customers, bills, payments, overdueDates, promotions, returnsRows));
+    let rows = collectPendingBillRows(customers, bills, payments, overdueDates, promotions, returnsRows);
+    rows = await filterRowsForCollector(rows, auth, (row) => row.customerName);
+    res.json(rows);
   } catch (e) {
     console.error(e);
     res.status(500).json({ error: 'Failed to load pending bills' });
@@ -2828,6 +3028,11 @@ app.post('/api/login', async (req, res) => {
       const stockUpdateEnabled = await isStockUpdateEnabled();
       const collectorUnloadPriceEnabled = await isCollectorUnloadPriceEnabled();
       const stockItemUnloadPriceEnabled = await isStockItemUnloadPriceEnabled();
+      if (userRole === 'Unloader' || userRole === 'Supplier') {
+        return res.status(403).json({
+          error: 'Unloaders and suppliers do not sign in. They are profiles only.',
+        });
+      }
       if (userRole === 'DSR' && !stockUpdateEnabled) {
         return res.status(403).json({
           error: 'DSR sign-in is disabled. Enable stock update in Settings.',
@@ -2903,6 +3108,9 @@ app.get('/api/me', async (req, res) => {
       return res.status(401).json({ error: 'User not found' });
     }
     const staffRole = String(u.role || '').trim();
+    if (staffRole === 'Unloader' || staffRole === 'Supplier') {
+      return res.status(403).json({ error: 'Unloaders and suppliers do not sign in. They are profiles only.' });
+    }
     if (staffRole === 'DSR' && !stockUpdateEnabled) {
       return res.status(403).json({ error: 'DSR sign-in is disabled. Enable stock update in Settings.' });
     }
@@ -3757,7 +3965,7 @@ app.get('/api/payment-requests', async (req, res) => {
   try {
     const statusFilter = String(req.query.status ?? 'pending').trim().toLowerCase();
     let rows = await readPayments();
-    rows = rows.filter((p) => !!p.requiresApproval);
+    rows = rows.filter((p) => !!p.requiresApproval && isPaymentRequestVisibleTo(auth, p));
     if (statusFilter !== 'all') {
       rows = rows.filter((p) => {
         const s = String(p.approvalStatus ?? 'pending').trim().toLowerCase();
@@ -3786,7 +3994,9 @@ app.get('/api/requests/pending-count', async (req, res) => {
       shouldListUnloadRequestForAdmin(r, stockItemUnloadPriceEnabled),
     ).length;
     const payments = await readPayments();
-    const paymentRequests = payments.filter((p) => isPaymentApprovalPending(p)).length;
+    const paymentRequests = payments.filter(
+      (p) => isPaymentApprovalPending(p) && isPaymentRequestVisibleTo(auth, p),
+    ).length;
     const billingHolds = await readBillingPriceRequests();
     const billingPriceRequests = billingHolds.filter((r) => normalizeStatus(r.status) === 'pending').length;
     res.json({
@@ -3947,6 +4157,9 @@ app.post('/api/payment-requests/:id/approve', async (req, res) => {
     if (!isPaymentApprovalPending(existing)) {
       return res.status(400).json({ error: 'This payment request is no longer pending' });
     }
+    if (!isPaymentRequestVisibleTo(auth, existing)) {
+      return res.status(403).json({ error: 'Only the admin can approve a payment marked outside open hours' });
+    }
     const shopForBanks = await readShopData();
     const resolvedBanks = resolveApprovalBankAccounts(
       existing,
@@ -4011,6 +4224,9 @@ app.post('/api/payment-requests/:id/reject', async (req, res) => {
     }
     if (!isPaymentApprovalPending(existing)) {
       return res.status(400).json({ error: 'This payment request is no longer pending' });
+    }
+    if (!isPaymentRequestVisibleTo(auth, existing)) {
+      return res.status(403).json({ error: 'Only the admin can reject a payment marked outside open hours' });
     }
     payments[idx] = {
       ...existing,
@@ -5012,6 +5228,7 @@ app.get('/api/payments', async (req, res) => {
     let rows = [...payments].sort(
       (a, b) => new Date(b.createdAt || 0).getTime() - new Date(a.createdAt || 0).getTime(),
     );
+    rows = rows.filter((p) => !isOutsideOpenHoursHold(p));
     rows = await filterRowsForCollector(rows, auth, (p) => p.customerName);
     hydratePaymentReceiptInvoices(rows, payments, bills, customers, promotions);
     res.json(await attachCollectorNames(rows, 'recordedBy'));
@@ -5156,7 +5373,19 @@ app.post('/api/payments', async (req, res) => {
     }
     applyLegacyChequeFields(row, storedCheques);
     attachOtherPaymentMethodsToRow(row, parsedOther);
-    attachApprovalMetaToRow(row, parsedOther);
+    const hoursStaff = await resolveStaffUser(receiptAuth);
+    let hoursOptions = { outsideOpenHours: false };
+    if (isCollectorStaff(hoursStaff)) {
+      const hours = await readCollectorPaymentHoursSettings();
+      const marked = collectorMarkedOutsideOpenHours(hours);
+      hoursOptions = {
+        outsideOpenHours: marked.outside,
+        recordedTime: marked.recordedTime,
+        openHoursStart: marked.openHoursStart,
+        openHoursEnd: marked.openHoursEnd,
+      };
+    }
+    attachApprovalMetaToRow(row, parsedOther, null, hoursOptions);
     if (parsedBillCash.allocations.length > 0) {
       attachBillCashAllocationsToPaymentRow(row, billsList, parsedBillCash.allocations, cust, payments);
     } else {
@@ -6302,6 +6531,11 @@ async function commitCreditBill(row, options = {}) {
 
 app.post('/api/bills', async (req, res) => {
   try {
+    const auth = getAuthFromRequest(req);
+    const staffUser = await resolveStaffUser(auth);
+    if (isCollectorStaff(staffUser)) {
+      return res.status(403).json({ error: 'Collectors can view bills for their shops only' });
+    }
     const body = req.body || {};
     const enteredBy = String(body.enteredBy ?? body.addedBy ?? '').trim();
     if (!enteredBy) {
@@ -6404,6 +6638,11 @@ app.post('/api/bills', async (req, res) => {
 
 app.patch('/api/bills/:id', async (req, res) => {
   try {
+    const auth = getAuthFromRequest(req);
+    const staffUser = await resolveStaffUser(auth);
+    if (isCollectorStaff(staffUser)) {
+      return res.status(403).json({ error: 'Collectors can view bills for their shops only' });
+    }
     const id = String(req.params.id ?? '').trim();
     if (!id) {
       return res.status(400).json({ error: 'Bill id is required' });

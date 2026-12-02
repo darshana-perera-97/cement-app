@@ -31,6 +31,7 @@ import { getPaymentCheques, getPaymentCdmDeposits, getPaymentOnlineTransfers } f
 import { usePrinter } from '../printer/PrinterProvider';
 import { todayYmdLocal, useCollectorCollectionClosed } from './collectionDayClose';
 import { COLLECTOR_CASH_PRINT_TODAY_ONLY, collectorMayPrintCashCollection } from './paymentReceipt';
+import { OPEN_HOURS_APPROVAL_NOTICE, paymentAwaitingOpenHoursApproval } from './collectorPaymentHours';
 
 const apiBase = getApiBase();
 
@@ -63,6 +64,7 @@ export default function PaymentsPage() {
   const [cancelError, setCancelError] = useState(null);
   const [separateBillModalOpen, setSeparateBillModalOpen] = useState(false);
   const [printPdfOpen, setPrintPdfOpen] = useState(false);
+  const [hoursNotice, setHoursNotice] = useState('');
   const { useSeparateBillSettlement, loading: collectorSettingsLoading } = useSeparateBillSettlementFlow();
   const today = useMemo(() => todayYmdLocal(), []);
   const { closed: collectionClosed, loading: collectionClosedLoading } = useCollectorCollectionClosed(today);
@@ -273,6 +275,12 @@ export default function PaymentsPage() {
       {paymentsLocked ? (
         <p className="rounded-2xl bg-amber-50 px-4 py-3 text-sm text-amber-950 ring-1 ring-amber-100" role="status">
           Collection for today is over. You cannot add more payments.
+        </p>
+      ) : null}
+
+      {hoursNotice ? (
+        <p className="rounded-2xl bg-amber-50 px-4 py-3 text-sm text-amber-950 ring-1 ring-amber-100" role="status">
+          {hoursNotice}
         </p>
       ) : null}
 
@@ -495,6 +503,11 @@ export default function PaymentsPage() {
         onClose={closeModal}
         onSaved={async (row) => {
           await load();
+          if (paymentAwaitingOpenHoursApproval(row)) {
+            setHoursNotice(OPEN_HOURS_APPROVAL_NOTICE);
+            return;
+          }
+          setHoursNotice('');
           if (!editPayment) requestAutoPrint('cashCollection', row);
         }}
         prefillCustomerId={modalCustomerId}
@@ -506,6 +519,11 @@ export default function PaymentsPage() {
         onClose={closeSeparateBillModal}
         onSaved={async (row) => {
           await load();
+          if (paymentAwaitingOpenHoursApproval(row)) {
+            setHoursNotice(OPEN_HOURS_APPROVAL_NOTICE);
+            return;
+          }
+          setHoursNotice('');
           requestAutoPrint('cashCollection', row);
         }}
         prefillCustomerId={modalCustomerId}

@@ -663,6 +663,21 @@ function PaymentDetailContent({ row }) {
           <SummaryField label="Customer ID" value={String(row.customerId).trim()} valueClassName="font-mono" />
         ) : null}
         <SummaryField label="Recorded by" value={displayText(row.recordedBy)} />
+        {row.outsideOpenHours ? (
+          <SummaryField
+            label="Marked at"
+            value={
+              row.recordedTime
+                ? `${row.recordedTime}${
+                    row.openHoursStart && row.openHoursEnd
+                      ? ` · open ${row.openHoursStart}–${row.openHoursEnd}`
+                      : ''
+                  }`
+                : 'Outside open hours'
+            }
+            valueClassName="text-amber-800"
+          />
+        ) : null}
         {row.requiresApproval ? (
           <SummaryField
             label="Approval"
@@ -671,7 +686,9 @@ function PaymentDetailContent({ row }) {
                 ? 'Approved'
                 : String(row.approvalStatus ?? 'pending').trim().toLowerCase() === 'rejected'
                   ? 'Rejected'
-                  : 'Pending manager approval'
+                  : row.outsideOpenHours
+                    ? 'Pending admin approval'
+                    : 'Pending manager approval'
             }
             valueClassName={
               String(row.approvalStatus ?? 'pending').trim().toLowerCase() === 'approved'

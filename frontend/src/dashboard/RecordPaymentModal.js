@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { getApiBase } from '../apiBase';
 import { authFetch, getUsername, isAdmin, isCollector, mustUseTodayRecordDate } from '../auth';
+import { CollectorOpenHoursNote } from './collectorPaymentHours';
 import { modalPanelClass } from './tableToolbar';
 import { getPaymentCheques, getPaymentCdmDeposits, getPaymentOnlineTransfers } from './paymentCheques';
 import { SRI_LANKA_BANKS, bankCodeForName } from './sriLankaBanks';
@@ -745,6 +746,7 @@ export default function RecordPaymentModal({
           <p className="mt-1 text-sm text-slate-500">
             Logged in as {getUsername() || '—'}.
           </p>
+          {!editPayment ? <CollectorOpenHoursNote /> : null}
         </div>
         <form className="flex min-h-0 flex-1 flex-col" onSubmit={handleSubmit}>
           {newPaymentsLocked || saveError ? (

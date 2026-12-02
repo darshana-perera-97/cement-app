@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { getApiBase } from '../apiBase';
-import { authFetch, canEditDetails, getUsername, isAdmin } from '../auth';
+import { authFetch, canEditDetails, getUsername, isAdmin, isCollector } from '../auth';
 import { usePrinter } from '../printer/PrinterProvider';
 import { DEFAULT_SHOP_NAME } from '../shopConfig';
 import { useBagProducts } from './BagProductsContext';
@@ -497,6 +497,7 @@ function BillRowNoteTooltip({ hover }) {
 export default function BillsPage() {
   const { brands } = useBagProducts();
   const { requestAutoPrint } = usePrinter();
+  const collectorView = isCollector();
   const [rows, setRows] = useState([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState(null);
@@ -542,7 +543,7 @@ export default function BillsPage() {
 
   const loadCustomers = useCallback(async () => {
     try {
-      const res = await fetch(`${apiBase}/api/customers`);
+      const res = await authFetch(`${apiBase}/api/customers`);
       if (!res.ok) throw new Error('Failed to load customers');
       const data = await res.json();
       setCustomers(Array.isArray(data) ? data : []);
@@ -555,7 +556,7 @@ export default function BillsPage() {
     setLoading(true);
     setError(null);
     try {
-      const res = await fetch(`${apiBase}/api/bills`);
+      const res = await authFetch(`${apiBase}/api/bills`);
       if (!res.ok) throw new Error('Failed to load bills');
       const data = await res.json();
       setRows(Array.isArray(data) ? data : []);
@@ -583,7 +584,7 @@ export default function BillsPage() {
           fetch(`${apiBase}/api/stocks`),
           authFetch(`${apiBase}/api/unload-requests?status=all`),
           fetch(`${apiBase}/api/promotions`),
-          fetch(`${apiBase}/api/payments`),
+          authFetch(`${apiBase}/api/payments`),
         ]);
         if (shopRes.ok) {
           const data = await shopRes.json();
@@ -768,7 +769,7 @@ export default function BillsPage() {
   const loadBillsForInvoicePdf = useCallback(async () => {
     let billsForPdf = filteredRows;
     try {
-      const res = await fetch(`${apiBase}/api/bills`);
+      const res = await authFetch(`${apiBase}/api/bills`);
       if (res.ok) {
         const data = await res.json();
         if (Array.isArray(data)) {
@@ -993,6 +994,7 @@ export default function BillsPage() {
   };
 
   const openAdd = () => {
+    if (collectorView) return;
     setSaveError(null);
     setSaleNotice(null);
     invoiceNumberTouched.current = false;
@@ -1251,7 +1253,12 @@ export default function BillsPage() {
   return (
     <div className="space-y-5">
       <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-        <p className="text-sm text-slate-500">Record credit bag sales to customers and update stock.</p>
+        <p className="text-sm text-slate-500">
+          {collectorView
+            ? 'Bills for the shops assigned to you.'
+            : 'Record credit bag sales to customers and update stock.'}
+        </p>
+        {collectorView ? null : (
         <div className="flex w-full shrink-0 flex-col gap-2 sm:w-auto sm:flex-row">
           {isAdmin() ? (
             <button
@@ -1270,6 +1277,7 @@ export default function BillsPage() {
             Record credit sale
           </button>
         </div>
+        )}
       </div>
 
       {error ? (
@@ -1366,7 +1374,9 @@ export default function BillsPage() {
           </p>
         ) : rows.length === 0 ? (
           <p className="rounded-[20px] bg-white px-4 py-8 text-center text-sm text-slate-500 shadow-md ring-1 ring-slate-100">
-            No credit bills yet. Use &quot;Record credit sale&quot; to add one.
+            {collectorView
+              ? 'No bills for your shops yet.'
+              : 'No credit bills yet. Use "Record credit sale" to add one.'}
           </p>
         ) : filteredRows.length === 0 ? (
           <p className="rounded-[20px] bg-white px-4 py-8 text-center text-sm text-slate-500 shadow-md ring-1 ring-slate-100">
@@ -1457,7 +1467,9 @@ export default function BillsPage() {
             ) : rows.length === 0 ? (
               <tr>
                 <td colSpan={9} className="px-4 py-10 text-center text-slate-500">
-                  No credit bills yet. Use &quot;Record credit sale&quot; to add one.
+                  {collectorView
+                    ? 'No bills for your shops yet.'
+                    : 'No credit bills yet. Use "Record credit sale" to add one.'}
                 </td>
               </tr>
             ) : filteredRows.length === 0 ? (

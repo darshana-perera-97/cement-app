@@ -5,6 +5,7 @@ const COLLECTOR_ACCESS_KEYS = [
   'pending-cheques',
   'overdue-bills',
   'pending-bills',
+  'bills',
   'payments',
   'reports',
 ];
