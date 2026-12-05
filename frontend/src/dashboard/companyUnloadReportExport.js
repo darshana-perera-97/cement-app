@@ -109,6 +109,7 @@ const SHOP_PDF_HEAD = [
     'Number of items',
     'Free bag amount',
     'Per bag price',
+    'Cut-off price',
     'Total bill amount',
   ],
 ];
@@ -167,9 +168,10 @@ export function downloadCompanyUnloadReportPdf(rows, options = {}) {
           formatBags(row.bagCount),
           formatBags(row.freeBags),
           moneyCell(row.perBagPrice),
+          moneyCell(row.cutOffPrice),
           moneyCell(row.totalAmount),
         ])
-      : [['—', '—', '—', '—', '0', '0', '—', '—']];
+      : [['—', '—', '—', '—', '0', '0', '—', '—', '—']];
   const companyBody =
     safeRows.length > 0
       ? safeRows.map((row) => [
@@ -197,6 +199,7 @@ export function downloadCompanyUnloadReportPdf(rows, options = {}) {
                   formatBags(totals.bagCount),
                   formatBags(totals.freeBags),
                   '',
+                  '',
                   moneyCell(bills.billTotal),
                 ]
               : [
@@ -221,6 +224,7 @@ export function downloadCompanyUnloadReportPdf(rows, options = {}) {
           5: { halign: 'right' },
           6: { halign: 'right' },
           7: { halign: 'right' },
+          8: { halign: 'right' },
         }
       : {
           3: { halign: 'right' },

@@ -48,6 +48,18 @@ function money(n) {
   }).format(Number(n) || 0);
 }
 
+function billCutOffLines(row, brands) {
+  return brands
+    .filter((b) => (Number(row[`${b.key}Bags`]) || 0) > 0)
+    .map((b) => {
+      const cutOff = Number(row[`${b.key}CutOffPrice`]);
+      if (!Number.isFinite(cutOff) || cutOff <= 0) return null;
+      const label = formatBrandLabel(b) || b.label || b.key;
+      return { key: b.key, label, cutOff, iconBg: b.iconBg };
+    })
+    .filter(Boolean);
+}
+
 function todayYmdLocal() {
   const dt = new Date();
   const yy = dt.getFullYear();
@@ -1390,13 +1402,25 @@ export default function BillsPage() {
               key={r.id}
               title={r.customerName || '—'}
               subtitle={[customerId ? `ID ${customerId}` : '', r.date].filter(Boolean).join(' · ')}
-              badge={
-                r.stockId ? (
-                  <span className="rounded-lg bg-slate-100 px-2 py-1 font-mono text-[10px] font-semibold text-slate-700">
-                    {r.stockId}
+              badge={(() => {
+                const cutOffs = billCutOffLines(r, brands);
+                if (cutOffs.length === 0) return null;
+                return (
+                  <span className="inline-flex max-w-[9rem] flex-col items-end gap-0.5">
+                    {cutOffs.slice(0, 2).map((c) => (
+                      <span
+                        key={c.key}
+                        className={`rounded-lg px-2 py-0.5 text-[10px] font-semibold tabular-nums ${
+                          c.iconBg || 'bg-slate-100 text-slate-700'
+                        }`}
+                        title={`${c.label}: ${money(c.cutOff)}`}
+                      >
+                        {money(c.cutOff)}
+                      </span>
+                    ))}
                   </span>
-                ) : null
-              }
+                );
+              })()}
               fields={[
                 { label: 'Invoice #', value: r.invoiceNumber || '—' },
                 ...brands.slice(0, 4).map((b) => ({
@@ -1430,7 +1454,7 @@ export default function BillsPage() {
                 Customer
               </th>
               <th className="whitespace-nowrap bg-slate-50 px-3 py-3 align-bottom">Invoice #</th>
-              <th className="whitespace-nowrap bg-slate-50 px-3 py-3 align-bottom">Stock</th>
+              <th className="whitespace-nowrap bg-slate-50 px-3 py-3 align-bottom">Cut-off</th>
               {brands.map((b) => (
                 <th
                   key={b.key}
@@ -1530,9 +1554,27 @@ export default function BillsPage() {
                       {r.invoiceNumber || '—'}
                     </td>
                     <td
-                      className={`whitespace-nowrap px-3 py-3 font-mono text-sm text-slate-800 ${rowLine} bg-white`}
+                      className={`max-w-[12rem] px-3 py-3 text-sm text-slate-800 ${rowLine} bg-white`}
                     >
-                      {r.stockId || '—'}
+                      {(() => {
+                        const cutOffs = billCutOffLines(r, brands);
+                        if (cutOffs.length === 0) return '—';
+                        return (
+                          <span className="flex flex-col gap-1">
+                            {cutOffs.map((c) => (
+                              <span
+                                key={c.key}
+                                className={`inline-flex w-fit max-w-full truncate rounded-lg px-2 py-0.5 text-[11px] font-semibold tabular-nums ${
+                                  c.iconBg || 'bg-slate-100 text-slate-700'
+                                }`}
+                                title={`${c.label}: ${money(c.cutOff)}`}
+                              >
+                                {money(c.cutOff)}
+                              </span>
+                            ))}
+                          </span>
+                        );
+                      })()}
                     </td>
                     {brands.map((b) => (
                       <td

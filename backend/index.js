@@ -1929,6 +1929,13 @@ async function parseBillBagFields(body) {
     const line = lineTotal(bags, unitPrice);
     fields[`${p.key}Line`] = line;
     totalAmount += line;
+    // Optional per-sale cut-off (collector Special Price); keep when provided.
+    if (Object.prototype.hasOwnProperty.call(body, p.cutOffPriceField)) {
+      const raw = body[p.cutOffPriceField];
+      if (raw !== undefined && String(raw).trim() !== '') {
+        fields[p.cutOffPriceField] = toNonNegMoney(raw);
+      }
+    }
   }
   fields.totalAmount = Math.round(totalAmount * 100) / 100;
   return { fields, products };
@@ -3417,7 +3424,20 @@ function stockUnloadPricesFromLoad(load, products) {
   return any ? prices : null;
 }
 
-function resolveStockUnloadPrices(row, stocks, bills, products) {
+function stockCutOffPricesFromLoad(load, products) {
+  if (!load || !Array.isArray(products)) return null;
+  const prices = {};
+  let any = false;
+  for (const p of products) {
+    const field = p.cutOffPriceField || `${p.key}CutOffPrice`;
+    const n = toNonNegMoney(load[field]);
+    prices[field] = n > 0 ? n : null;
+    if (n > 0) any = true;
+  }
+  return any ? prices : null;
+}
+
+function resolveStockLoadForRow(row, stocks, bills, products) {
   if (!Array.isArray(stocks) || stocks.length === 0) return null;
   let stockId = String(row?.stockId || '').trim();
   if (!stockId) {
@@ -3425,8 +3445,17 @@ function resolveStockUnloadPrices(row, stocks, bills, products) {
     stockId = inferStockIdForBillBags(stocks, bills || [], row, keys);
   }
   if (!stockId) return null;
-  const load = stocks.find((s) => String(s.stockId || '').trim() === stockId);
+  return stocks.find((s) => String(s.stockId || '').trim() === stockId) || null;
+}
+
+function resolveStockUnloadPrices(row, stocks, bills, products) {
+  const load = resolveStockLoadForRow(row, stocks, bills, products);
   return stockUnloadPricesFromLoad(load, products);
+}
+
+function resolveStockCutOffPrices(row, stocks, bills, products) {
+  const load = resolveStockLoadForRow(row, stocks, bills, products);
+  return stockCutOffPricesFromLoad(load, products);
 }
 
 function billingUnitPriceChanges(fields, stockPrices, products) {
@@ -3576,6 +3605,26 @@ function applyUnitPricesToRecord(record, body, products) {
   return { row: next };
 }
 
+function applyCutOffPricesToRecord(record, body, products) {
+  const next = { ...record };
+  for (const p of products) {
+    const bags = toNonNegNumber(next[p.bagsField]);
+    if (bags <= 0) continue;
+    if (!Object.prototype.hasOwnProperty.call(body, p.cutOffPriceField)) continue;
+    const raw = body[p.cutOffPriceField];
+    if (raw === undefined || String(raw).trim() === '') {
+      delete next[p.cutOffPriceField];
+      continue;
+    }
+    const cutOff = toNonNegMoney(raw);
+    if (!(cutOff > 0)) {
+      return { error: `Enter a cut-off price for ${formatProductLabel(p) || p.label}` };
+    }
+    next[p.cutOffPriceField] = cutOff;
+  }
+  return { row: next };
+}
+
 function enrichUnloadForCollector(row, bills, stocks, products, options = {}) {
   const status = normalizeStatus(row.status);
   let next = { ...row };
@@ -3585,6 +3634,9 @@ function enrichUnloadForCollector(row, bills, stocks, products, options = {}) {
       for (const p of products) {
         next[p.unitPriceField] = bill[p.unitPriceField];
         next[`${p.key}Line`] = bill[`${p.key}Line`];
+        if (bill[p.cutOffPriceField] != null) {
+          next[p.cutOffPriceField] = bill[p.cutOffPriceField];
+        }
       }
       next.totalAmount = bill.totalAmount;
       if (bill.invoiceNumber) next.invoiceNumber = bill.invoiceNumber;
@@ -3605,6 +3657,8 @@ function enrichUnloadForCollector(row, bills, stocks, products, options = {}) {
     const load = stocks.find((s) => String(s.stockId || '').trim() === stockId);
     if (load) next.vehicleNumber = String(load.vehicleNumber || '').trim();
   }
+  const stockCutOffs = resolveStockCutOffPrices(next, stocks, bills, products);
+  if (stockCutOffs) next.stockCutOffPrices = stockCutOffs;
   return next;
 }
 
@@ -3820,6 +3874,8 @@ app.patch('/api/collector/unloads/:id/prices', async (req, res) => {
     const products = await getBagProducts();
     const priced = applyUnitPricesToRecord(existing, body, products);
     if (priced.error) return res.status(400).json({ error: priced.error });
+    const withCutOff = applyCutOffPricesToRecord(priced.row, body, products);
+    if (withCutOff.error) return res.status(400).json({ error: withCutOff.error });
 
     const now = new Date().toISOString();
     const stockItemUnloadPriceEnabled = await isStockItemUnloadPriceEnabled();
@@ -3830,14 +3886,14 @@ app.patch('/api/collector/unloads/:id/prices', async (req, res) => {
       : null;
     const matchesStockDefault =
       stockItemUnloadPriceEnabled &&
-      submittedPricesMatchStockDefaults(priced.row, stockPrices, products);
+      submittedPricesMatchStockDefaults(withCutOff.row, stockPrices, products);
     const autoApproveAsAdmin = !stockItemUnloadPriceEnabled;
     const priceChangeRequest = Boolean(stockItemUnloadPriceEnabled && !matchesStockDefault);
     const shouldCreateInvoiceNow =
       status === 'pending' && (matchesStockDefault || autoApproveAsAdmin);
 
     unloads[idx] = {
-      ...priced.row,
+      ...withCutOff.row,
       priceUpdatedBy: updatedBy,
       priceUpdatedAt: now,
       priceChangeRequest,
@@ -3852,8 +3908,10 @@ app.patch('/api/collector/unloads/:id/prices', async (req, res) => {
       }
       const billed = applyUnitPricesToRecord(bills[billIdx], body, products);
       if (billed.error) return res.status(400).json({ error: billed.error });
+      const billedCutOff = applyCutOffPricesToRecord(billed.row, body, products);
+      if (billedCutOff.error) return res.status(400).json({ error: billedCutOff.error });
       billRow = {
-        ...billed.row,
+        ...billedCutOff.row,
         updatedBy,
         updatedAt: now,
       };
@@ -3867,7 +3925,7 @@ app.patch('/api/collector/unloads/:id/prices', async (req, res) => {
       const created = await createBillFromPendingUnload({
         unloads,
         idx,
-        priceBody: priced.row,
+        priceBody: withCutOff.row,
         enteredBy: updatedBy,
         approvedBy: autoApproveAsAdmin ? 'admin' : updatedBy,
       });

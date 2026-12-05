@@ -82,6 +82,49 @@ function emptyPriceForm(row, brands) {
   return f;
 }
 
+function emptyCutOffForm(row, brands) {
+  const f = {};
+  for (const b of brands) {
+    const bags = Number(row[`${b.key}Bags`]) || 0;
+    if (bags <= 0) continue;
+    const stored = Number(row[`${b.key}CutOffPrice`]);
+    if (Number.isFinite(stored) && stored > 0) {
+      f[`${b.key}CutOffPrice`] = String(stored);
+      continue;
+    }
+    const fromStock = Number(row.stockCutOffPrices?.[`${b.key}CutOffPrice`]);
+    f[`${b.key}CutOffPrice`] =
+      Number.isFinite(fromStock) && fromStock > 0 ? String(fromStock) : '';
+  }
+  return f;
+}
+
+function validateUnitPriceForm(row, form, brands) {
+  for (const b of brands) {
+    const bags = Number(row[`${b.key}Bags`]) || 0;
+    if (bags <= 0) continue;
+    const unit = Number(form[`${b.key}UnitPrice`]);
+    if (!Number.isFinite(unit) || unit <= 0) {
+      return `Enter a unit price for ${brandName(b)}`;
+    }
+  }
+  return null;
+}
+
+function validateCutOffForm(row, form, brands) {
+  for (const b of brands) {
+    const bags = Number(row[`${b.key}Bags`]) || 0;
+    if (bags <= 0) continue;
+    const raw = String(form[`${b.key}CutOffPrice`] ?? '').trim();
+    if (!raw) continue;
+    const cutOff = Number(raw);
+    if (!Number.isFinite(cutOff) || cutOff <= 0) {
+      return `Enter a cut-off price for ${brandName(b)}`;
+    }
+  }
+  return null;
+}
+
 function StatusBadge({ status, missingPrice }) {
   if (missingPrice) {
     return (
@@ -100,6 +143,20 @@ function StatusBadge({ status, missingPrice }) {
   return (
     <span className="rounded-full bg-sky-100 px-2 py-0.5 text-[10px] font-semibold uppercase tracking-wide text-sky-800">
       Unloaded
+    </span>
+  );
+}
+
+function ItemTypeBadge({ brand }) {
+  if (!brand) return null;
+  return (
+    <span
+      className={`inline-flex max-w-full rounded-lg px-2.5 py-1 text-xs font-semibold ${
+        brand.iconBg || 'bg-slate-100 text-slate-700'
+      }`}
+      title={brandName(brand)}
+    >
+      <span className="truncate">{brandName(brand)}</span>
     </span>
   );
 }
@@ -158,7 +215,9 @@ export default function CollectorUnloadsPage() {
   const [dateTo, setDateTo] = useState('');
   const [statusFilter, setStatusFilter] = useState('all');
   const [editRow, setEditRow] = useState(null);
+  const [editStep, setEditStep] = useState(1);
   const [priceForm, setPriceForm] = useState({});
+  const [cutOffForm, setCutOffForm] = useState({});
   const [saveError, setSaveError] = useState(null);
   const [saveNotice, setSaveNotice] = useState(null);
   const [saving, setSaving] = useState(false);
@@ -226,7 +285,9 @@ export default function CollectorUnloadsPage() {
     setSaveError(null);
     setSaveNotice(null);
     setEditRow(row);
+    setEditStep(1);
     setPriceForm(emptyPriceForm(row, brands));
+    setCutOffForm(emptyCutOffForm(row, brands));
     setLastPreview(null);
     setLastPopupOpen(false);
   };
@@ -234,10 +295,23 @@ export default function CollectorUnloadsPage() {
 
   const closeEdit = () => {
     setEditRow(null);
+    setEditStep(1);
     setPriceForm({});
+    setCutOffForm({});
     setSaveError(null);
     setLastPopupOpen(false);
     setLastPreview(null);
+  };
+
+  const goToCutOffStep = () => {
+    if (!editRow) return;
+    const err = validateUnitPriceForm(editRow, priceForm, brands);
+    if (err) {
+      setSaveError(err);
+      return;
+    }
+    setSaveError(null);
+    setEditStep(2);
   };
 
   const fetchLastPrices = async () => {
@@ -285,6 +359,21 @@ export default function CollectorUnloadsPage() {
   const submitPrices = async (e) => {
     e.preventDefault();
     if (!editRow?.id) return;
+    if (editStep === 1) {
+      goToCutOffStep();
+      return;
+    }
+    const unitErr = validateUnitPriceForm(editRow, priceForm, brands);
+    if (unitErr) {
+      setSaveError(unitErr);
+      setEditStep(1);
+      return;
+    }
+    const cutOffErr = validateCutOffForm(editRow, cutOffForm, brands);
+    if (cutOffErr) {
+      setSaveError(cutOffErr);
+      return;
+    }
     setSaving(true);
     setSaveError(null);
     setSaveNotice(null);
@@ -294,6 +383,7 @@ export default function CollectorUnloadsPage() {
         const bags = Number(editRow[`${b.key}Bags`]) || 0;
         if (bags <= 0) continue;
         payload[`${b.key}UnitPrice`] = priceForm[`${b.key}UnitPrice`];
+        payload[`${b.key}CutOffPrice`] = String(cutOffForm[`${b.key}CutOffPrice`] ?? '').trim();
       }
       const res = await authFetch(`${apiBase}/api/collector/unloads/${encodeURIComponent(editRow.id)}/prices`, {
         method: 'PATCH',
@@ -336,7 +426,7 @@ export default function CollectorUnloadsPage() {
       <div>
         <h1 className="text-xl font-bold text-slate-900">Unloads</h1>
         <p className="mt-1 text-sm text-slate-500">
-          Bags unloaded from lorries at your shops. Update the selling price for each load.
+          Bags unloaded from lorries at your shops. Update the selling price and cut-off for each load.
         </p>
       </div>
 
@@ -486,12 +576,24 @@ export default function CollectorUnloadsPage() {
         <div className="fixed inset-0 z-50 flex items-end justify-center p-0 sm:items-center sm:p-4" role="dialog" aria-modal="true">
           <ModalBackdrop onClose={closeEdit} />
           <form onSubmit={submitPrices} className={`${modalPanelClass} z-10 w-full max-w-lg`}>
-            <h2 className="text-lg font-bold text-slate-900">Update unload price</h2>
-            <p className="mt-1 text-sm text-slate-500">
-              {editRow.stockItemUnloadPriceEnabled
-                ? 'Default is the unloading price per bag from the stock load. Keep it to create the invoice now. Change it and admin must accept the request first.'
-                : 'Set the unit price for bags unloaded at this shop. Saving creates the invoice, updates the customer ledger, and treats the load as admin-approved.'}
-            </p>
+            <div className="flex items-start justify-between gap-3">
+              <div>
+                <h2 className="text-lg font-bold text-slate-900">
+                  {editStep === 1 ? 'Update unload price' : 'Cut-off price'}
+                </h2>
+                <p className="mt-1 text-sm text-slate-500">
+                  {editStep === 1
+                    ? editRow.stockItemUnloadPriceEnabled
+                      ? 'Default is the unloading price per bag from the stock load. Keep it to create the invoice now. Change it and admin must accept the request first.'
+                      : 'Set the unit price for bags unloaded at this shop. Next, confirm the cut-off price used for special price.'
+                    : 'Review the stock-load cut-off for each item. Change it if needed — this value is used in Special Price Calculator (sold − cut-off).'}
+                </p>
+              </div>
+              <span className="shrink-0 rounded-full bg-slate-100 px-2.5 py-1 text-[11px] font-semibold tabular-nums text-slate-600">
+                Step {editStep} of 2
+              </span>
+            </div>
+
             <dl className="mt-4 grid grid-cols-2 gap-3 text-sm">
               <div>
                 <dt className="text-xs font-medium text-slate-500">Shop</dt>
@@ -510,59 +612,124 @@ export default function CollectorUnloadsPage() {
                 <dd className="text-slate-800">{editRow.driverName || '—'}</dd>
               </div>
               <div className="col-span-2">
+                <dt className="text-xs font-medium text-slate-500">Item type</dt>
+                <dd className="mt-1.5 flex flex-wrap gap-1.5">
+                  {brands
+                    .filter((b) => (Number(editRow[`${b.key}Bags`]) || 0) > 0)
+                    .map((b) => (
+                      <ItemTypeBadge key={b.key} brand={b} />
+                    ))}
+                </dd>
+              </div>
+              <div className="col-span-2">
                 <dt className="text-xs font-medium text-slate-500">Bags</dt>
                 <dd className="mt-1 text-slate-800">{bagLines(editRow, brands)}</dd>
               </div>
             </dl>
 
-            <div className="mt-4 flex flex-wrap items-center gap-2">
-              <button
-                type="button"
-                onClick={fetchLastPrices}
-                disabled={loadingLast || !editRow.customerId}
-                className="rounded-xl border border-indigo-200 bg-indigo-50 px-3 py-2 text-sm font-semibold text-indigo-800 hover:bg-indigo-100 disabled:opacity-60"
-              >
-                {loadingLast ? 'Loading…' : 'Load last prices for this shop'}
-              </button>
-            </div>
+            {editStep === 1 ? (
+              <>
+                <div className="mt-4 flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={fetchLastPrices}
+                    disabled={loadingLast || !editRow.customerId}
+                    className="rounded-xl border border-indigo-200 bg-indigo-50 px-3 py-2 text-sm font-semibold text-indigo-800 hover:bg-indigo-100 disabled:opacity-60"
+                  >
+                    {loadingLast ? 'Loading…' : 'Load last prices for this shop'}
+                  </button>
+                </div>
 
-            <div className="mt-4 space-y-3">
-              <p className="text-xs font-semibold uppercase tracking-wide text-slate-500">Unit price (LKR / bag)</p>
-              {brands.map((b) => {
-                const bags = Number(editRow[`${b.key}Bags`]) || 0;
-                if (bags <= 0) return null;
-                const defaultPrice = Number(editRow.stockUnloadPrices?.[`${b.key}UnitPrice`]);
-                const current = Number(priceForm[`${b.key}UnitPrice`]);
-                const changed =
-                  editRow.stockItemUnloadPriceEnabled &&
-                  Number.isFinite(defaultPrice) &&
-                  defaultPrice > 0 &&
-                  Number.isFinite(current) &&
-                  Math.round(current * 100) !== Math.round(defaultPrice * 100);
-                return (
-                  <label key={b.key} className="flex items-center justify-between gap-3 text-sm">
-                    <span className="font-medium text-slate-800">
-                      {brandName(b)} <span className="text-slate-400">({bags} bags)</span>
-                      {editRow.stockItemUnloadPriceEnabled && Number.isFinite(defaultPrice) && defaultPrice > 0 ? (
-                        <span className="mt-0.5 block text-[11px] font-normal text-slate-500">
-                          Default {money(defaultPrice)} / bag
-                          {changed ? ' · needs admin approval' : ''}
+                <div className="mt-4 space-y-3">
+                  <p className="text-xs font-semibold uppercase tracking-wide text-slate-500">Unit price (LKR / bag)</p>
+                  {brands.map((b) => {
+                    const bags = Number(editRow[`${b.key}Bags`]) || 0;
+                    if (bags <= 0) return null;
+                    const defaultPrice = Number(editRow.stockUnloadPrices?.[`${b.key}UnitPrice`]);
+                    const current = Number(priceForm[`${b.key}UnitPrice`]);
+                    const changed =
+                      editRow.stockItemUnloadPriceEnabled &&
+                      Number.isFinite(defaultPrice) &&
+                      defaultPrice > 0 &&
+                      Number.isFinite(current) &&
+                      Math.round(current * 100) !== Math.round(defaultPrice * 100);
+                    return (
+                      <label key={b.key} className="flex items-center justify-between gap-3 text-sm">
+                        <span className="min-w-0 font-medium text-slate-800">
+                          <span className="flex flex-wrap items-center gap-2">
+                            <ItemTypeBadge brand={b} />
+                            <span className="text-slate-400">({bags} bags)</span>
+                          </span>
+                          {editRow.stockItemUnloadPriceEnabled && Number.isFinite(defaultPrice) && defaultPrice > 0 ? (
+                            <span className="mt-0.5 block text-[11px] font-normal text-slate-500">
+                              Default {money(defaultPrice)} / bag
+                              {changed ? ' · needs admin approval' : ''}
+                            </span>
+                          ) : null}
                         </span>
-                      ) : null}
-                    </span>
-                    <input
-                      type="number"
-                      min={0}
-                      step={0.01}
-                      required
-                      value={priceForm[`${b.key}UnitPrice`] ?? ''}
-                      onChange={(e) => setPriceForm((f) => ({ ...f, [`${b.key}UnitPrice`]: e.target.value }))}
-                      className="w-32 rounded-lg border border-slate-200 px-2 py-2 text-sm tabular-nums"
-                    />
-                  </label>
-                );
-              })}
-            </div>
+                        <input
+                          type="number"
+                          min={0}
+                          step={0.01}
+                          required
+                          value={priceForm[`${b.key}UnitPrice`] ?? ''}
+                          onChange={(e) => setPriceForm((f) => ({ ...f, [`${b.key}UnitPrice`]: e.target.value }))}
+                          className="w-32 shrink-0 rounded-lg border border-slate-200 px-2 py-2 text-sm tabular-nums"
+                        />
+                      </label>
+                    );
+                  })}
+                </div>
+              </>
+            ) : (
+              <div className="mt-4 space-y-3">
+                <p className="text-xs font-semibold uppercase tracking-wide text-slate-500">
+                  Cut-off price (LKR / bag)
+                </p>
+                {brands.map((b) => {
+                  const bags = Number(editRow[`${b.key}Bags`]) || 0;
+                  if (bags <= 0) return null;
+                  const stockCutOff = Number(editRow.stockCutOffPrices?.[`${b.key}CutOffPrice`]);
+                  const unitPrice = Number(priceForm[`${b.key}UnitPrice`]);
+                  const cutOff = Number(cutOffForm[`${b.key}CutOffPrice`]);
+                  const diff =
+                    Number.isFinite(unitPrice) &&
+                    unitPrice > 0 &&
+                    Number.isFinite(cutOff) &&
+                    cutOff > 0
+                      ? Math.round((unitPrice - cutOff) * 100) / 100
+                      : null;
+                  return (
+                    <label key={b.key} className="flex items-center justify-between gap-3 text-sm">
+                      <span className="min-w-0 font-medium text-slate-800">
+                        <span className="flex flex-wrap items-center gap-2">
+                          <ItemTypeBadge brand={b} />
+                          <span className="text-slate-400">({bags} bags)</span>
+                        </span>
+                        <span className="mt-0.5 block text-[11px] font-normal text-slate-500">
+                          Sold {Number.isFinite(unitPrice) && unitPrice > 0 ? money(unitPrice) : '—'} / bag
+                          {Number.isFinite(stockCutOff) && stockCutOff > 0
+                            ? ` · stock cut-off ${money(stockCutOff)}`
+                            : ''}
+                          {diff != null ? ` · special ${money(diff)} / bag` : ''}
+                        </span>
+                      </span>
+                      <input
+                        type="number"
+                        min={0}
+                        step={0.01}
+                        value={cutOffForm[`${b.key}CutOffPrice`] ?? ''}
+                        onChange={(e) =>
+                          setCutOffForm((f) => ({ ...f, [`${b.key}CutOffPrice`]: e.target.value }))
+                        }
+                        className="w-32 shrink-0 rounded-lg border border-slate-200 px-2 py-2 text-sm tabular-nums"
+                        placeholder="Cut-off"
+                      />
+                    </label>
+                  );
+                })}
+              </div>
+            )}
 
             {saveError ? (
               <p className="mt-4 rounded-xl bg-red-50 px-3 py-2 text-sm text-red-800 ring-1 ring-red-100" role="alert">
@@ -571,19 +738,32 @@ export default function CollectorUnloadsPage() {
             ) : null}
 
             <div className="mt-6 flex flex-col-reverse gap-2 sm:flex-row sm:justify-end">
-              <button
-                type="button"
-                onClick={closeEdit}
-                className="rounded-xl border border-slate-200 px-4 py-2.5 text-sm font-semibold text-slate-700"
-              >
-                Cancel
-              </button>
+              {editStep === 1 ? (
+                <button
+                  type="button"
+                  onClick={closeEdit}
+                  className="rounded-xl border border-slate-200 px-4 py-2.5 text-sm font-semibold text-slate-700"
+                >
+                  Cancel
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setSaveError(null);
+                    setEditStep(1);
+                  }}
+                  className="rounded-xl border border-slate-200 px-4 py-2.5 text-sm font-semibold text-slate-700"
+                >
+                  Back
+                </button>
+              )}
               <button
                 type="submit"
                 disabled={saving}
                 className="rounded-xl bg-indigo-600 px-4 py-2.5 text-sm font-semibold text-white hover:bg-indigo-700 disabled:opacity-60"
               >
-                {saving ? 'Saving…' : 'Save prices'}
+                {editStep === 1 ? 'Next' : saving ? 'Saving…' : 'Save prices'}
               </button>
             </div>
           </form>

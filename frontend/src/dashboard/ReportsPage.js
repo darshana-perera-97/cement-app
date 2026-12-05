@@ -661,6 +661,12 @@ function buildCompanyUnloadRows(bills, promotions, brands = getCachedBrands()) {
         unitRaw == null || unitRaw === '' || !Number.isFinite(Number(unitRaw))
           ? null
           : round2(Number(unitRaw));
+      const cutOffField = brand.cutOffPriceField || `${brand.key}CutOffPrice`;
+      const cutOffRaw = bill[cutOffField];
+      const cutOffPrice =
+        cutOffRaw == null || cutOffRaw === '' || !Number.isFinite(Number(cutOffRaw)) || Number(cutOffRaw) <= 0
+          ? null
+          : round2(Number(cutOffRaw));
       const totalRaw = bill.totalAmount;
       lines.push({
         rowKey: `${bill.id || date}-${brand.key}`,
@@ -678,6 +684,7 @@ function buildCompanyUnloadRows(bills, promotions, brands = getCachedBrands()) {
         bagCount,
         freeBags: 0,
         perBagPrice,
+        cutOffPrice,
       });
     }
   }
@@ -1812,6 +1819,8 @@ export default function ReportsPage() {
         r.freeBags.toLocaleString(),
         r.perBagPrice,
         r.perBagPrice != null ? money(r.perBagPrice) : '',
+        r.cutOffPrice,
+        r.cutOffPrice != null ? money(r.cutOffPrice) : '',
       ]);
     });
   }, [companyUnloadRows, unloadReportFrom, unloadReportTo, unloadReportShop, unloadReportSearch]);

@@ -837,11 +837,19 @@ function buildDistributionRows(loads, bills) {
       const unitPriceRaw = bill[`${b.key}UnitPrice`];
       const sellingPricePerBag =
         unitPriceRaw == null || unitPriceRaw === '' ? null : round2(Number(unitPriceRaw));
+      const billCutOffRaw = bill[`${b.key}CutOffPrice`];
+      const billCutOffNumber =
+        billCutOffRaw == null || billCutOffRaw === '' ? null : Number(billCutOffRaw);
+      const billCutOffPrice =
+        billCutOffNumber != null && Number.isFinite(billCutOffNumber) && billCutOffNumber > 0
+          ? round2(billCutOffNumber)
+          : null;
 
       for (const chunk of chunks) {
         const pricing = pricingLookup.get(`${chunk.stockId}|${b.key}`);
         const perBagPrice = pricing?.perBagPrice ?? null;
-        const cutOffPrice = pricing?.cutOffPrice ?? null;
+        // Prefer collector/sale cut-off on the bill; fall back to stock-load cut-off.
+        const cutOffPrice = billCutOffPrice ?? pricing?.cutOffPrice ?? null;
         const transportPerBag = pricing?.transportPerBag ?? null;
         const marginPerBag = pricing?.marginPerBag ?? null;
         const totalCostPerBag = pricing?.totalCostPerBag ?? null;
