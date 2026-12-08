@@ -2075,32 +2075,61 @@ function ensureBillInvoiceNumbers(bills) {
   return changed;
 }
 
-async function syncBillRuleCashback(bill, { enteredBy, products, promotions }) {
-  const promoRows = Array.isArray(promotions) ? promotions : await readPromotions();
+function ruleCashbackPayloadMatches(existing, payload) {
+  if (!existing || !payload) return false;
+  if (String(existing.date ?? '') !== String(payload.date ?? '')) return false;
+  if (String(existing.customerId ?? '') !== String(payload.customerId ?? '')) return false;
+  if (String(existing.customerName ?? '') !== String(payload.customerName ?? '')) return false;
+  if (String(existing.billId ?? '') !== String(payload.billId ?? '')) return false;
+  if (String(existing.invoiceNumber ?? '') !== String(payload.invoiceNumber ?? '')) return false;
+  if (Math.abs((Number(existing.discountAmount) || 0) - (Number(payload.discountAmount) || 0)) >= 0.01) {
+    return false;
+  }
+  const existingRuleIds = Array.isArray(existing.ruleIds) ? existing.ruleIds.map(String).sort() : [];
+  const nextRuleIds = Array.isArray(payload.ruleIds) ? payload.ruleIds.map(String).sort() : [];
+  if (JSON.stringify(existingRuleIds) !== JSON.stringify(nextRuleIds)) return false;
+  const existingLines = Array.isArray(existing.cashbackLines) ? existing.cashbackLines : [];
+  const nextLines = Array.isArray(payload.cashbackLines) ? payload.cashbackLines : [];
+  if (existingLines.length !== nextLines.length) return false;
+  const norm = (lines) =>
+    [...lines]
+      .map((line) => ({
+        key: String(line?.key ?? ''),
+        bags: Number(line?.bags) || 0,
+        rate: Number(line?.rate) || 0,
+        amount: Number(line?.amount) || 0,
+      }))
+      .sort((a, b) => a.key.localeCompare(b.key));
+  return JSON.stringify(norm(existingLines)) === JSON.stringify(norm(nextLines));
+}
+
+/**
+ * Apply / update / remove the rule_cashback promotion for one bill.
+ * Mutates promoRows in place. Returns whether the array changed.
+ */
+function applyBillRuleCashback(promoRows, bill, { enteredBy, products, rules, customers }) {
+  const billId = String(bill?.id ?? '').trim();
+  if (!billId) return false;
   const existingIdx = promoRows.findIndex(
     (p) =>
       promotionType(p) === PROMOTION_TYPES.RULE_CASHBACK &&
-      String(p.billId ?? '').trim() === String(bill?.id ?? '').trim(),
+      String(p.billId ?? '').trim() === billId,
   );
 
-  const customers = await readCustomers();
-  const cust = customers.find(
+  const cust = (Array.isArray(customers) ? customers : []).find(
     (c) => normalizeCustomerName(c.name) === normalizeCustomerName(bill?.customerName),
   );
-  const rules = await readPromotionRules();
   const computed = cust
     ? computeBillRuleCashback(bill, rules, cust.id, products)
     : { discountAmount: 0, lines: [], ruleIds: [] };
 
   if (computed.discountAmount <= 0) {
-    if (existingIdx >= 0) {
-      promoRows.splice(existingIdx, 1);
-      await writePromotions(promoRows);
-    }
-    return promoRows;
+    if (existingIdx < 0) return false;
+    promoRows.splice(existingIdx, 1);
+    return true;
   }
 
-  if (!cust) return promoRows;
+  if (!cust) return false;
 
   const payload = {
     type: PROMOTION_TYPES.RULE_CASHBACK,
@@ -2116,22 +2145,107 @@ async function syncBillRuleCashback(bill, { enteredBy, products, promotions }) {
   };
 
   if (existingIdx >= 0) {
+    if (ruleCashbackPayloadMatches(promoRows[existingIdx], payload)) return false;
     promoRows[existingIdx] = {
       ...promoRows[existingIdx],
       ...payload,
       updatedBy: enteredBy,
       updatedAt: new Date().toISOString(),
     };
-  } else {
-    promoRows.push({
-      id: `promo-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`,
-      ...payload,
-      enteredBy,
-      createdAt: new Date().toISOString(),
-    });
+    return true;
   }
-  await writePromotions(promoRows);
+
+  promoRows.push({
+    id: `promo-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`,
+    ...payload,
+    enteredBy: enteredBy || 'system',
+    createdAt: new Date().toISOString(),
+  });
+  return true;
+}
+
+async function syncBillRuleCashback(bill, { enteredBy, products, promotions, rules, customers }) {
+  const promoRows = Array.isArray(promotions) ? promotions : await readPromotions();
+  const ruleRows = Array.isArray(rules) ? rules : await readPromotionRules();
+  const customerRows = Array.isArray(customers) ? customers : await readCustomers();
+  const changed = applyBillRuleCashback(promoRows, bill, {
+    enteredBy,
+    products,
+    rules: ruleRows,
+    customers: customerRows,
+  });
+  if (changed) await writePromotions(promoRows);
   return promoRows;
+}
+
+/** Post / refresh rule cashbacks for every bill belonging to the given customers. */
+async function syncRuleCashbacksForCustomers(customerIds, enteredBy) {
+  const ids = new Set(
+    (Array.isArray(customerIds) ? customerIds : [customerIds])
+      .map((id) => String(id ?? '').trim())
+      .filter(Boolean),
+  );
+  if (ids.size === 0) return { changed: false, customerIds: [] };
+
+  const [bills, products, rules, customers, promotions] = await Promise.all([
+    readBills(),
+    getBagProducts(),
+    readPromotionRules(),
+    readCustomers(),
+    readPromotions(),
+  ]);
+
+  const namesById = new Map();
+  for (const c of customers) {
+    if (ids.has(String(c.id ?? '').trim())) {
+      namesById.set(c.id, normalizeCustomerName(c.name));
+    }
+  }
+  if (namesById.size === 0) return { changed: false, customerIds: [] };
+
+  const nameKeys = new Set([...namesById.values()].filter(Boolean));
+  const promoRows = promotions;
+  let dirty = false;
+  for (const bill of bills) {
+    if (!nameKeys.has(normalizeCustomerName(bill?.customerName))) continue;
+    if (
+      applyBillRuleCashback(promoRows, bill, {
+        enteredBy: enteredBy || 'system',
+        products,
+        rules,
+        customers,
+      })
+    ) {
+      dirty = true;
+    }
+  }
+  if (dirty) {
+    await writePromotions(promoRows);
+    const paymentsList = await readPayments();
+    await refreshCustomerBalancesForCustomerIds(bills, paymentsList, ...ids);
+  }
+  return { changed: dirty, customerIds: [...ids] };
+}
+
+/**
+ * Backfill missing / stale rule_cashback rows so Incentive no longer shows "Not posted"
+ * for invoices that already match a promotion rule.
+ */
+async function ensureRuleCashbacksSynced(enteredBy = 'system') {
+  const [rules, promotions] = await Promise.all([readPromotionRules(), readPromotions()]);
+  const customerIds = new Set();
+  for (const rule of rules) {
+    const id = String(rule?.customerId ?? '').trim();
+    if (id) customerIds.add(id);
+  }
+  for (const promo of promotions) {
+    if (promotionType(promo) !== PROMOTION_TYPES.RULE_CASHBACK) continue;
+    const id = String(promo?.customerId ?? '').trim();
+    if (id) customerIds.add(id);
+  }
+  if (customerIds.size === 0) return false;
+  const result = await syncRuleCashbacksForCustomers([...customerIds], enteredBy);
+  return result.changed;
 }
 
 async function refreshCustomerBalancesForBillNames(bills, paymentsList, ...nameKeys) {
@@ -6137,6 +6251,11 @@ async function buildPromotionPayload(body, meta = {}) {
 
 app.get('/api/promotions', async (req, res) => {
   try {
+    try {
+      await ensureRuleCashbacksSynced('system');
+    } catch (err) {
+      console.error('rule cashback backfill', err);
+    }
     const rows = await readPromotions();
     if (assignMissingTargetCreditNoteNumbers(rows)) {
       try {
@@ -6377,6 +6496,11 @@ app.post('/api/promotion-rules', async (req, res) => {
     const rules = await readPromotionRules();
     rules.push(row);
     await writePromotionRules(rules);
+    try {
+      await syncRuleCashbacksForCustomers([row.customerId], enteredBy);
+    } catch (err) {
+      console.error('rule cashback sync after create', err);
+    }
     res.status(201).json(row);
   } catch (e) {
     console.error(e);
@@ -6400,6 +6524,7 @@ app.patch('/api/promotion-rules/:id', async (req, res) => {
     if (idx < 0) {
       return res.status(404).json({ error: 'Promotion rule not found' });
     }
+    const previousCustomerId = String(rules[idx]?.customerId ?? '').trim();
     const customer = await resolvePromotionRuleCustomer(body);
     if (!customer.ok) {
       return res.status(400).json({ error: customer.error });
@@ -6417,6 +6542,12 @@ app.patch('/api/promotion-rules/:id', async (req, res) => {
     };
     rules[idx] = row;
     await writePromotionRules(rules);
+    try {
+      const customerIds = [row.customerId, previousCustomerId].filter(Boolean);
+      await syncRuleCashbacksForCustomers(customerIds, updatedBy);
+    } catch (err) {
+      console.error('rule cashback sync after update', err);
+    }
     res.json(row);
   } catch (e) {
     console.error(e);
@@ -6430,13 +6561,21 @@ app.delete('/api/promotion-rules/:id', async (req, res) => {
     if (!id) {
       return res.status(400).json({ error: 'Promotion rule id is required' });
     }
+    const body = req.body || {};
+    const deletedBy = String(body.deletedBy ?? body.updatedBy ?? body.enteredBy ?? '').trim();
     const rules = await readPromotionRules();
     const idx = rules.findIndex((r) => r.id === id);
     if (idx < 0) {
       return res.status(404).json({ error: 'Promotion rule not found' });
     }
+    const removed = rules[idx];
     rules.splice(idx, 1);
     await writePromotionRules(rules);
+    try {
+      await syncRuleCashbacksForCustomers([removed.customerId], deletedBy || 'system');
+    } catch (err) {
+      console.error('rule cashback sync after delete', err);
+    }
     res.json({ ok: true });
   } catch (e) {
     console.error(e);
