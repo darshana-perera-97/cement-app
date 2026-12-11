@@ -12,11 +12,6 @@ function formatBags(n) {
   return (Number(n) || 0).toLocaleString();
 }
 
-function formatPct(pct) {
-  if (pct == null || !Number.isFinite(Number(pct))) return '—';
-  return `${Number(pct)}%`;
-}
-
 function formatBrandCell(n) {
   const v = Number(n) || 0;
   return v > 0 ? formatBags(v) : '—';
@@ -24,11 +19,6 @@ function formatBrandCell(n) {
 
 function bagCount(n) {
   return Math.round(Number(n) || 0);
-}
-
-function percentCell(pct) {
-  if (pct == null || !Number.isFinite(Number(pct))) return '';
-  return Number(pct);
 }
 
 function itemLabel(brand) {
@@ -67,22 +57,14 @@ function totalBagsWithFree(row) {
   return bagCount(row?.total) + bagCount(row?.freeBags);
 }
 
-function progressWithFree(row) {
-  const target = bagCount(row?.monthlyTargetBags);
-  if (target <= 0) return null;
-  return Math.round((totalBagsWithFree(row) / target) * 1000) / 10;
-}
-
 function buildCombinedTotals(rows, brands, baseTotals = {}) {
   const byBrand = Object.fromEntries(brands.map((b) => [b.key, 0]));
   let total = 0;
-  let monthlyTargetBags = 0;
   for (const row of rows) {
     for (const brand of brands) {
       byBrand[brand.key] += brandBagsWithFree(row, brand.key);
     }
     total += totalBagsWithFree(row);
-    monthlyTargetBags += bagCount(row.monthlyTargetBags);
   }
   if (rows.length === 0 && baseTotals) {
     for (const brand of brands) {
@@ -90,35 +72,22 @@ function buildCombinedTotals(rows, brands, baseTotals = {}) {
         bagCount(baseTotals.byBrand?.[brand.key]) + bagCount(baseTotals.freeByBrand?.[brand.key]);
     }
     total = bagCount(baseTotals.total) + bagCount(baseTotals.freeBags);
-    monthlyTargetBags = bagCount(baseTotals.monthlyTargetBags);
   }
-  const overallProgressPct =
-    monthlyTargetBags > 0 ? Math.round((total / monthlyTargetBags) * 1000) / 10 : null;
-  return { byBrand, total, monthlyTargetBags, overallProgressPct };
+  return { byBrand, total };
 }
 
 function buildHead(brands) {
-  return [
-    [
-      'Shop name',
-      ...brands.map((b) => shortLabel(b)),
-      'Total',
-      'Target',
-      '%',
-    ],
-  ];
+  return [['Shop name', ...brands.map((b) => shortLabel(b)), 'Total']];
 }
 
 function buildBody(rows, brands) {
   if (rows.length === 0) {
-    return [['—', ...brands.map(() => '—'), '0', '—', '—']];
+    return [['—', ...brands.map(() => '—'), '0']];
   }
   return rows.map((r) => [
     truncateShop(r.shop),
     ...brands.map((b) => formatBrandCell(brandBagsWithFree(r, b.key))),
     formatBags(totalBagsWithFree(r)),
-    r.monthlyTargetBags > 0 ? formatBags(r.monthlyTargetBags) : '—',
-    formatPct(progressWithFree(r)),
   ]);
 }
 
@@ -129,8 +98,6 @@ function buildFoot(rows, combined, brands) {
       `Total (${rows.length})`,
       ...brands.map((b) => formatBags(combined.byBrand?.[b.key] || 0)),
       formatBags(combined.total),
-      combined.monthlyTargetBags > 0 ? formatBags(combined.monthlyTargetBags) : '—',
-      formatPct(combined.overallProgressPct),
     ],
   ];
 }
@@ -189,7 +156,6 @@ export function downloadMonthlyTargetReportPdf(data, options = {}) {
 
   const brandCount = brandList.length;
   const totalBagsCol = brandCount + 1;
-  const lastNumericCol = brandCount + 3;
   const head = buildHead(brandList);
   const body = buildBody(safeRows, brandList);
   const foot = buildFoot(safeRows, combined, brandList);
@@ -234,7 +200,7 @@ export function downloadMonthlyTargetReportPdf(data, options = {}) {
     didParseCell: (hookData) => {
       if (hookData.section === 'head') return;
       const col = hookData.column.index;
-      if (col >= 1 && col <= lastNumericCol) {
+      if (col >= 1 && col <= totalBagsCol) {
         hookData.cell.styles.halign = 'right';
       }
     },
@@ -262,20 +228,12 @@ export function downloadMonthlyTargetReportExcel(data, options = {}) {
   const safeRows = Array.isArray(rows) ? rows : [];
   const combined = buildCombinedTotals(safeRows, brandList, totals);
 
-  const head = [
-    'Shop name',
-    ...brandList.map((b) => itemLabel(b)),
-    'Total bags',
-    'Monthly target',
-    'Completed %',
-  ];
+  const head = ['Shop name', ...brandList.map((b) => itemLabel(b)), 'Total bags'];
 
   const body = safeRows.map((r) => [
     r.shop || '—',
     ...brandList.map((b) => brandBagsWithFree(r, b.key)),
     totalBagsWithFree(r),
-    r.monthlyTargetBags > 0 ? bagCount(r.monthlyTargetBags) : '',
-    percentCell(progressWithFree(r)),
   ]);
 
   const foot =
@@ -286,8 +244,6 @@ export function downloadMonthlyTargetReportExcel(data, options = {}) {
             `Total (${safeRows.length} shop${safeRows.length === 1 ? '' : 's'})`,
             ...brandList.map((b) => bagCount(combined.byBrand?.[b.key])),
             bagCount(combined.total),
-            combined.monthlyTargetBags > 0 ? bagCount(combined.monthlyTargetBags) : '',
-            percentCell(combined.overallProgressPct),
           ],
         ];
 
