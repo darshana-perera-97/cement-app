@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
+import { createPortal } from 'react-dom';
 import { getApiBase } from '../apiBase';
 import { authFetch, getDisplayName, getUsername, isAdmin, isCollector, isManagerOrAdmin } from '../auth';
 import { formatBrandLabel, formatReportItemLabel, getCachedBrands } from './brandTheme';
@@ -6,12 +7,14 @@ import { useBagProducts } from './BagProductsContext';
 import {
   LoadingSpinner,
   MobileRowCard,
+  ModalBackdrop,
   TableFiltersBar,
   TablePaginationBar,
   filterControl,
   filterLabel,
   filterLabelNarrow,
   inDateRange,
+  modalPanelClassMd,
   rowMatchesQuery,
   scrollTableWrap,
   stickyFirstTd,
@@ -27,6 +30,10 @@ import {
   downloadCompanyUnloadShopPdf,
 } from './companyUnloadReportExport';
 import { downloadCustomerOutstandingReport } from './customerOutstandingExport';
+import {
+  downloadMonthlyTargetReportExcel,
+  downloadMonthlyTargetReportPdf,
+} from './monthlyTargetReportExport';
 import { buildShopTargetsRows } from './shopTargetsReport';
 import { downloadShopTargetsExcel } from './shopTargetsExcel';
 import { downloadShopTargetsPdf } from './shopTargetsPdf';
@@ -1468,6 +1475,8 @@ export default function ReportsPage() {
   const [billsMonthSearch, setBillsMonthSearch] = useState('');
   const [shopTargetsMonth, setShopTargetsMonth] = useState(() => currentMonthValue());
   const [dailyReportDate, setDailyReportDate] = useState(() => localYmd());
+  const [monthlyTargetMonth, setMonthlyTargetMonth] = useState(() => currentMonthValue());
+  const [monthlyTargetPopupOpen, setMonthlyTargetPopupOpen] = useState(false);
   const [unloadReportFrom, setUnloadReportFrom] = useState('');
   const [unloadReportTo, setUnloadReportTo] = useState('');
   const [unloadReportShop, setUnloadReportShop] = useState('');
@@ -1766,6 +1775,11 @@ export default function ReportsPage() {
 
   const shopTargetsMonthLabel = useMemo(() => monthDisplayLabel(shopTargetsMonth), [shopTargetsMonth]);
 
+  const monthlyTargetMonthLabel = useMemo(
+    () => monthDisplayLabel(monthlyTargetMonth),
+    [monthlyTargetMonth],
+  );
+
   const shopTargetsReport = useMemo(
     () => buildShopTargetsRows(bills, customers, shopTargetsMonth, promotions),
     [bills, customers, shopTargetsMonth, promotions, brands],
@@ -1773,6 +1787,11 @@ export default function ReportsPage() {
   const shopSoldBrands = shopTargetsReport.soldBrands || [];
   const shopFreeBrands = shopTargetsReport.freeBrands || [];
   const shopTargetsColSpan = shopSoldBrands.length + shopFreeBrands.length + 5;
+
+  const monthlyTargetReport = useMemo(
+    () => buildShopTargetsRows(bills, customers, monthlyTargetMonth, promotions),
+    [bills, customers, monthlyTargetMonth, promotions, brands],
+  );
 
   const billSettledDateLookup = useMemo(
     () => buildBillSettledDateLookup(customers, bills, payments, promotions, returnsRows),
@@ -2865,6 +2884,25 @@ export default function ReportsPage() {
     downloadCompanyUnloadShopPdf(filteredCompanyUnloadRows, companyUnloadExportOptions);
   }, [filteredCompanyUnloadRows, companyUnloadExportOptions]);
 
+  const monthlyTargetExportData = useCallback(
+    () => ({
+      monthLabel: monthlyTargetMonthLabel,
+      rows: monthlyTargetReport.rows,
+      totals: monthlyTargetReport.totals,
+      overallProgressPct: monthlyTargetReport.overallProgressPct,
+      brands,
+    }),
+    [monthlyTargetMonthLabel, monthlyTargetReport, brands],
+  );
+
+  const handleDownloadMonthlyTargetPdf = useCallback(() => {
+    downloadMonthlyTargetReportPdf(monthlyTargetExportData(), { monthSlug: monthlyTargetMonth });
+  }, [monthlyTargetExportData, monthlyTargetMonth]);
+
+  const handleDownloadMonthlyTargetExcel = useCallback(() => {
+    downloadMonthlyTargetReportExcel(monthlyTargetExportData(), { monthSlug: monthlyTargetMonth });
+  }, [monthlyTargetExportData, monthlyTargetMonth]);
+
   const handleDownloadDailyCollectionsPdf = useCallback(() => {
     downloadDailyCollectionsReportPdf(
       {
@@ -2940,6 +2978,77 @@ export default function ReportsPage() {
           printPayload={dailyCollectionsPrintPayload}
         />
       ) : null}
+      {monthlyTargetPopupOpen && typeof document !== 'undefined'
+        ? createPortal(
+            <div
+              className="fixed inset-0 z-[140] flex items-end justify-center p-4 sm:items-center"
+              role="dialog"
+              aria-modal="true"
+              aria-labelledby="monthly-target-filter-title"
+            >
+              <ModalBackdrop onClose={() => setMonthlyTargetPopupOpen(false)} />
+              <div
+                className={modalPanelClassMd}
+                onClick={(e) => e.stopPropagation()}
+                onKeyDown={(e) => e.stopPropagation()}
+              >
+                <h2 id="monthly-target-filter-title" className="text-lg font-bold text-slate-900">
+                  Target month
+                </h2>
+                <p className="mt-1 text-sm text-slate-500">
+                  Choose the month, then download Monthly Target Reports as PDF or Excel. Shop bag
+                  counts for Tokyo, Samudra, Nippon, and Atlas include free bags in each brand total.
+                </p>
+                <div className="mt-5 space-y-4">
+                  <label className="block text-sm font-medium text-slate-600">
+                    Month
+                    <input
+                      type="month"
+                      value={monthlyTargetMonth}
+                      onChange={(e) => setMonthlyTargetMonth(e.target.value || currentMonthValue())}
+                      className={filterControl}
+                    />
+                  </label>
+                  <p className="text-xs text-slate-500">
+                    {loading
+                      ? 'Loading…'
+                      : monthlyTargetReport.rows.length === 0
+                        ? `No shop sales or targets in ${monthlyTargetMonthLabel}.`
+                        : `${monthlyTargetReport.rows.length} shop${
+                            monthlyTargetReport.rows.length === 1 ? '' : 's'
+                          } for ${monthlyTargetMonthLabel}.`}
+                  </p>
+                  <div className="flex flex-wrap gap-2 pt-1">
+                    <button
+                      type="button"
+                      onClick={handleDownloadMonthlyTargetPdf}
+                      disabled={loading || !!error}
+                      className="rounded-xl bg-indigo-600 px-4 py-2.5 text-sm font-semibold text-white shadow-sm transition hover:bg-indigo-700 disabled:cursor-not-allowed disabled:opacity-50"
+                    >
+                      Download PDF
+                    </button>
+                    <button
+                      type="button"
+                      onClick={handleDownloadMonthlyTargetExcel}
+                      disabled={loading || !!error}
+                      className={downloadBtnClass}
+                    >
+                      Download Excel
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setMonthlyTargetPopupOpen(false)}
+                      className={downloadBtnClass}
+                    >
+                      Close
+                    </button>
+                  </div>
+                </div>
+              </div>
+            </div>,
+            document.body,
+          )
+        : null}
       <div className="rounded-[20px] bg-white p-5 shadow-lg shadow-slate-200/40 ring-1 ring-slate-100 sm:p-6">
         <h1 className="text-lg font-bold text-slate-900">Reports</h1>
         <p className="mt-1 text-sm text-slate-500">
@@ -3798,6 +3907,43 @@ export default function ReportsPage() {
                 }`
               : null
           }
+          actions={
+            <div className="flex flex-col gap-2 sm:flex-row sm:flex-wrap sm:items-center">
+              <button
+                type="button"
+                onClick={handleDownloadCompanyUnloadPdf}
+                disabled={loading || !!error || filteredCompanyUnloadRows.length === 0}
+                className="rounded-xl bg-indigo-600 px-5 py-2.5 text-sm font-semibold text-white shadow-sm transition hover:bg-indigo-700 focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500/40 disabled:cursor-not-allowed disabled:opacity-50"
+              >
+                Download PDF
+              </button>
+              <button
+                type="button"
+                onClick={handleDownloadCompanyUnloadShopPdf}
+                disabled={loading || !!error || filteredCompanyUnloadRows.length === 0}
+                className={`${downloadBtnClass} inline-flex items-center gap-2`}
+              >
+                <PrinterGlyph className="h-4 w-4" />
+                Download for shop
+              </button>
+              <button
+                type="button"
+                onClick={handleDownloadCompanyUnloadExcel}
+                disabled={loading || !!error || filteredCompanyUnloadRows.length === 0}
+                className={downloadBtnClass}
+              >
+                Download Excel
+              </button>
+              <button
+                type="button"
+                onClick={() => setMonthlyTargetPopupOpen(true)}
+                disabled={loading || !!error}
+                className={downloadBtnClass}
+              >
+                Target month
+              </button>
+            </div>
+          }
         >
           <label className={filterLabelNarrow}>
             From
@@ -3842,31 +3988,6 @@ export default function ReportsPage() {
               className={filterControl}
             />
           </label>
-          <button
-            type="button"
-            onClick={handleDownloadCompanyUnloadPdf}
-            disabled={loading || !!error || filteredCompanyUnloadRows.length === 0}
-            className="rounded-xl bg-indigo-600 px-5 py-2.5 text-sm font-semibold text-white shadow-sm transition hover:bg-indigo-700 focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500/40 disabled:cursor-not-allowed disabled:opacity-50"
-          >
-            Download PDF
-          </button>
-          <button
-            type="button"
-            onClick={handleDownloadCompanyUnloadShopPdf}
-            disabled={loading || !!error || filteredCompanyUnloadRows.length === 0}
-            className={`${downloadBtnClass} inline-flex items-center gap-2`}
-          >
-            <PrinterGlyph className="h-4 w-4" />
-            Download for shop
-          </button>
-          <button
-            type="button"
-            onClick={handleDownloadCompanyUnloadExcel}
-            disabled={loading || !!error || filteredCompanyUnloadRows.length === 0}
-            className={downloadBtnClass}
-          >
-            Download Excel
-          </button>
         </TableFiltersBar>
 
         <div className="mt-5 space-y-3 sm:hidden">
