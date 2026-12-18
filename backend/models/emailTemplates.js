@@ -333,9 +333,29 @@ function buildPromotionEmail({ customer, promotion, company }) {
   };
 }
 
+function formatBalanceBillValue(bill, hideFinancialDetails) {
+  const invoice = String(bill.invoiceNumber ?? '').trim();
+  const parts = [
+    invoice ? `Invoice ${invoice}` : null,
+    formatDate(bill.billDate),
+    bill.dueDate ? `due ${formatDate(bill.dueDate)}` : null,
+  ].filter(Boolean);
+  if (hideFinancialDetails) {
+    if (bill.details) parts.push(bill.details);
+    return parts.join(' · ');
+  }
+  parts.push(`pending ${formatMoney(bill.outstandingAmount)}`);
+  if (bill.billTotal != null && Number(bill.billTotal) > 0) {
+    parts.push(`total ${formatMoney(bill.billTotal)}`);
+  }
+  if (bill.details) parts.push(bill.details);
+  return parts.join(' · ');
+}
+
 function buildOverdueBalanceEmail({
   customer,
   overdueBills = [],
+  pendingBills = [],
   totalOverdueAmount = 0,
   totalPendingAmount = 0,
   shareMode = 'both',
@@ -346,22 +366,41 @@ function buildOverdueBalanceEmail({
   const todayYmd = new Date().toISOString().slice(0, 10);
   rows.push({ label: 'Date', value: formatDate(todayYmd) });
 
-  if (overdueBills.length > 0) {
+  const showOverdue = shareMode === 'overdue_only' || shareMode === 'both';
+  const showPending = shareMode === 'pending_only' || shareMode === 'both';
+
+  if (showOverdue) {
     for (const bill of overdueBills) {
       const label = bill.daysOverdue > 0 ? `Overdue bill (${bill.daysOverdue}d)` : 'Overdue bill';
-      const value = `${formatDate(bill.billDate)} · ${formatMoney(bill.outstandingAmount)}${bill.details ? ` · ${bill.details}` : ''}`;
-      rows.push({ label, value });
+      rows.push({ label, value: formatBalanceBillValue(bill, hideFinancialDetails) });
     }
-    if (totalOverdueAmount > 0) {
-      rows.push({ label: 'Total overdue', value: formatMoney(totalOverdueAmount) });
+    if (!hideFinancialDetails && totalOverdueAmount > 0) {
+      rows.push({ label: 'Total overdue amount', value: formatMoney(totalOverdueAmount) });
+    }
+  }
+
+  if (showPending) {
+    const pendingOnlyRows =
+      shareMode === 'pending_only'
+        ? pendingBills
+        : pendingBills.filter((b) => !(Number(b.daysOverdue) > 0));
+    for (const bill of pendingOnlyRows) {
+      rows.push({
+        label: 'Pending bill',
+        value: formatBalanceBillValue(bill, hideFinancialDetails),
+      });
     }
   }
 
   let highlight = null;
-  if (shareMode === 'pending_only' && totalPendingAmount > 0) {
-    highlight = { label: 'Total pending balance', value: formatMoney(totalPendingAmount) };
-  } else if (shareMode === 'both' && totalPendingAmount > 0) {
-    highlight = { label: 'Total pending balance', value: formatMoney(totalPendingAmount) };
+  if (!hideFinancialDetails) {
+    if (shareMode === 'pending_only' && totalPendingAmount > 0) {
+      highlight = { label: 'Total pending amount', value: formatMoney(totalPendingAmount) };
+    } else if (shareMode === 'overdue_only' && totalOverdueAmount > 0) {
+      highlight = { label: 'Total overdue amount', value: formatMoney(totalOverdueAmount) };
+    } else if (shareMode === 'both' && totalPendingAmount > 0) {
+      highlight = { label: 'Total pending amount', value: formatMoney(totalPendingAmount) };
+    }
   }
 
   return {

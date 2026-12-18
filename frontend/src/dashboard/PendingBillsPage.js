@@ -241,12 +241,16 @@ function buildPendingMonthlyBillRows(bills, outstandingByBillId, brands) {
       anyBrand = true;
       rows.push({
         rowKey: `${bill.id || date}-${brand.key}`,
+        billId: id,
         date,
         shop,
+        invoiceNumber: String(bill.invoiceNumber ?? '').trim(),
         bagType: formatReportItemLabel(brand) || brand.label,
         brandKey: brand.key,
         bagCount,
         amount: Math.round(brandLineFromBill(bill, brand.key) * scale * 100) / 100,
+        totalAmount: Math.round(originalTotal * 100) / 100,
+        pendingAmount: Math.round(outstanding * 100) / 100,
         settledDate: '',
         daysToSettle: null,
         spendDays,
@@ -256,12 +260,16 @@ function buildPendingMonthlyBillRows(bills, outstandingByBillId, brands) {
     if (!anyBrand) {
       rows.push({
         rowKey: `${bill.id || date}-total`,
+        billId: id,
         date,
         shop,
+        invoiceNumber: String(bill.invoiceNumber ?? '').trim(),
         bagType: '—',
         brandKey: '',
         bagCount: 0,
         amount: Math.round(outstanding * 100) / 100,
+        totalAmount: Math.round(originalTotal * 100) / 100,
+        pendingAmount: Math.round(outstanding * 100) / 100,
         settledDate: '',
         daysToSettle: null,
         spendDays,
@@ -306,27 +314,54 @@ function PendingBillsTab({
       return rowMatchesQuery(search, [
         r.date,
         r.shop,
+        r.invoiceNumber,
         r.bagType,
         r.bagCount,
         r.bagCount.toLocaleString(),
         r.amount,
         money(r.amount),
+        r.totalAmount,
+        money(r.totalAmount),
+        r.pendingAmount,
+        money(r.pendingAmount),
         r.spendDays,
       ]);
     });
   }, [pendingRows, shopFilter, search]);
 
-  const totals = useMemo(
-    () =>
-      filteredRows.reduce(
-        (acc, r) => ({
+  const pendingByShop = useMemo(() => {
+    const map = new Map();
+    const seenBills = new Set();
+    for (const r of filteredRows) {
+      const billKey = r.billId || r.rowKey;
+      if (seenBills.has(billKey)) continue;
+      seenBills.add(billKey);
+      const shop = String(r.shop ?? '').trim() || '—';
+      map.set(shop, (map.get(shop) || 0) + (Number(r.pendingAmount) || 0));
+    }
+    return map;
+  }, [filteredRows]);
+
+  const totals = useMemo(() => {
+    const seenBills = new Set();
+    return filteredRows.reduce(
+      (acc, r) => {
+        const next = {
           bagCount: acc.bagCount + r.bagCount,
-          amount: acc.amount + r.amount,
-        }),
-        { bagCount: 0, amount: 0 },
-      ),
-    [filteredRows],
-  );
+          totalAmount: acc.totalAmount,
+          pendingAmount: acc.pendingAmount,
+        };
+        const billKey = r.billId || r.rowKey;
+        if (!seenBills.has(billKey)) {
+          seenBills.add(billKey);
+          next.totalAmount += Number(r.totalAmount) || 0;
+          next.pendingAmount += Number(r.pendingAmount) || 0;
+        }
+        return next;
+      },
+      { bagCount: 0, totalAmount: 0, pendingAmount: 0 },
+    );
+  }, [filteredRows]);
 
   const pagination = useTablePagination(filteredRows.length, [shopFilter, search]);
   const pagedRows = useMemo(
@@ -379,7 +414,7 @@ function PendingBillsTab({
               type="search"
               value={search}
               onChange={(e) => setSearch(e.target.value)}
-              placeholder="Shop, bag type, date, amount…"
+              placeholder="Shop, invoice #, bag type, date, amount…"
               className={filterControl}
             />
           </label>
@@ -409,63 +444,82 @@ function PendingBillsTab({
                   subtitle={r.date}
                   badge={r.bagType !== '—' ? r.bagType : null}
                   fields={[
+                    { label: 'Invoice #', value: r.invoiceNumber || '—' },
                     { label: 'Bags', value: r.bagCount.toLocaleString() },
-                    { label: 'Amount', value: money(r.amount) },
+                    { label: 'Total Bill amount', value: money(r.totalAmount) },
+                    { label: 'Pending amount from bill', value: money(r.pendingAmount) },
                     { label: 'Spend days', value: r.spendDays != null ? r.spendDays : '—' },
                     { label: 'Settled', value: r.settledDate || '—' },
                     { label: 'Days', value: r.daysToSettle != null ? r.daysToSettle : '—' },
+                    {
+                      label: "Customer's Total Pending",
+                      value: money(pendingByShop.get(String(r.shop ?? '').trim() || '—') || 0),
+                    },
                   ]}
                 />
               ))}
-              <div className="flex items-center justify-between gap-3 rounded-2xl bg-indigo-50 px-4 py-3 text-sm font-semibold text-slate-900 ring-1 ring-indigo-100">
-                <span>
-                  Total ({filteredRows.length} line
-                  {filteredRows.length === 1 ? '' : 's'})
-                </span>
-                <span className="tabular-nums text-indigo-900">
-                  {totals.bagCount.toLocaleString()} bags · {money(totals.amount)}
-                </span>
+              <div className="flex flex-col gap-1 rounded-2xl bg-indigo-50 px-4 py-3 text-sm font-semibold text-slate-900 ring-1 ring-indigo-100">
+                <div className="flex items-center justify-between gap-3">
+                  <span>
+                    Total ({filteredRows.length} line
+                    {filteredRows.length === 1 ? '' : 's'})
+                  </span>
+                  <span className="tabular-nums text-indigo-900">
+                    {totals.bagCount.toLocaleString()} bags
+                  </span>
+                </div>
+                <p className="text-xs font-medium text-indigo-800/80">
+                  Total Bill amount {money(totals.totalAmount)} · Customer&apos;s Total Pending{' '}
+                  {money(totals.pendingAmount)}
+                </p>
               </div>
             </>
           )}
         </div>
 
         <div className={`mt-5 hidden sm:block ${scrollTableWrap}`}>
-          <table className="w-full min-w-[900px] data-table border-separate border-spacing-0 text-left text-sm">
+          <table className="w-full min-w-[1100px] data-table border-separate border-spacing-0 text-left text-sm">
             <thead className={stickyThead}>
               <tr className="text-xs font-semibold uppercase tracking-wide text-slate-500">
                 <th className={`whitespace-nowrap px-4 py-3 ${stickyFirstTh}`}>Date</th>
                 <th className="whitespace-nowrap px-4 py-3">Shop name</th>
+                <th className="whitespace-nowrap px-4 py-3">Invoice #</th>
                 <th className="whitespace-nowrap px-4 py-3">Bag type</th>
                 <th className="whitespace-nowrap px-4 py-3 text-right">Bag count</th>
-                <th className="whitespace-nowrap px-4 py-3 text-right">Amount</th>
+                <th className="whitespace-nowrap px-4 py-3 text-right">Total Bill amount</th>
+                <th className="whitespace-nowrap px-4 py-3 text-right">Pending amount from bill</th>
                 <th className="whitespace-nowrap px-4 py-3 text-right">Spend days</th>
                 <th className="whitespace-nowrap px-4 py-3">Bill settled date</th>
                 <th className="whitespace-nowrap px-4 py-3 text-right">Days to settle</th>
+                <th className="whitespace-nowrap px-4 py-3 text-right">Customer&apos;s Total Pending</th>
               </tr>
             </thead>
             <tbody>
               {loading ? (
                 <tr>
-                  <td colSpan={8} className="px-4 py-8 text-center text-slate-500">
+                  <td colSpan={11} className="px-4 py-8 text-center text-slate-500">
                     <LoadingSpinner />
                   </td>
                 </tr>
               ) : filteredRows.length === 0 ? (
                 <tr>
-                  <td colSpan={8} className="px-4 py-8 text-center text-slate-500">
+                  <td colSpan={11} className="px-4 py-8 text-center text-slate-500">
                     {emptyMessage}
                   </td>
                 </tr>
               ) : (
                 pagedRows.map((r) => {
                   const brand = brands.find((b) => b.key === r.brandKey);
+                  const shopKey = String(r.shop ?? '').trim() || '—';
                   return (
                     <tr key={r.rowKey} className="border-t border-slate-100 hover:bg-slate-50/80">
                       <td className={`whitespace-nowrap px-4 py-3 tabular-nums text-slate-600 ${stickyFirstTd}`}>
                         {r.date}
                       </td>
                       <td className="whitespace-nowrap px-4 py-3 font-medium text-slate-900">{r.shop}</td>
+                      <td className="whitespace-nowrap px-4 py-3 font-medium tabular-nums text-slate-800">
+                        {r.invoiceNumber || '—'}
+                      </td>
                       <td className="whitespace-nowrap px-4 py-3">
                         {r.bagType !== '—' ? (
                           <span
@@ -482,8 +536,11 @@ function PendingBillsTab({
                       <td className="whitespace-nowrap px-4 py-3 text-right tabular-nums text-slate-800">
                         {r.bagCount.toLocaleString()}
                       </td>
+                      <td className="whitespace-nowrap px-4 py-3 text-right tabular-nums text-slate-600">
+                        {money(r.totalAmount)}
+                      </td>
                       <td className="whitespace-nowrap px-4 py-3 text-right font-semibold tabular-nums text-slate-900">
-                        {money(r.amount)}
+                        {money(r.pendingAmount)}
                       </td>
                       <td className="whitespace-nowrap px-4 py-3 text-right tabular-nums text-slate-600">
                         {r.spendDays != null ? r.spendDays : '—'}
@@ -494,6 +551,9 @@ function PendingBillsTab({
                       <td className="whitespace-nowrap px-4 py-3 text-right tabular-nums text-slate-600">
                         {r.daysToSettle != null ? r.daysToSettle : '—'}
                       </td>
+                      <td className="whitespace-nowrap px-4 py-3 text-right font-semibold tabular-nums text-slate-800">
+                        {money(pendingByShop.get(shopKey) || 0)}
+                      </td>
                     </tr>
                   );
                 })
@@ -502,17 +562,22 @@ function PendingBillsTab({
             {!loading && filteredRows.length > 0 ? (
               <tfoot>
                 <tr className="border-t-2 border-slate-200 bg-indigo-50/60 font-semibold text-slate-900">
-                  <td className="px-4 py-3" colSpan={3}>
+                  <td className="px-4 py-3" colSpan={4}>
                     Total ({filteredRows.length} line{filteredRows.length === 1 ? '' : 's'})
                   </td>
                   <td className="whitespace-nowrap px-4 py-3 text-right tabular-nums">
                     {totals.bagCount.toLocaleString()}
                   </td>
-                  <td className="whitespace-nowrap px-4 py-3 text-right tabular-nums text-indigo-900">
-                    {money(totals.amount)}
+                  <td className="whitespace-nowrap px-4 py-3 text-right tabular-nums text-slate-700">
+                    {money(totals.totalAmount)}
                   </td>
-                  <td className="px-4 py-3" />
-                  <td className="px-4 py-3" colSpan={2} />
+                  <td className="whitespace-nowrap px-4 py-3 text-right tabular-nums text-indigo-900">
+                    {money(totals.pendingAmount)}
+                  </td>
+                  <td className="px-4 py-3" colSpan={3} />
+                  <td className="whitespace-nowrap px-4 py-3 text-right tabular-nums text-indigo-900">
+                    {money(totals.pendingAmount)}
+                  </td>
                 </tr>
               </tfoot>
             ) : null}

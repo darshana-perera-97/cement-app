@@ -60,9 +60,12 @@ function buildGroupedTableBody(rows) {
       return (Number(b.outstandingAmount) || 0) - (Number(a.outstandingAmount) || 0);
     });
 
+    const shopOutstanding = sortedBills.reduce((sum, r) => sum + (Number(r.outstandingAmount) || 0), 0);
+    const shopBillTotal = sortedBills.reduce((sum, r) => sum + (Number(r.billTotal) || 0), 0);
     for (const bill of sortedBills) {
       body.push([
         shop,
+        String(bill.invoiceNumber ?? '').trim() || '—',
         String(bill.details ?? '')
           .replace(/\s+/g, ' ')
           .trim(),
@@ -70,19 +73,23 @@ function buildGroupedTableBody(rows) {
         String(daysFromBillDateForRow(bill)),
         String(bill.dueDate ?? ''),
         String(bill.daysOverdue ?? 0),
+        formatLkr(bill.billTotal),
         formatLkr(bill.outstandingAmount),
+        formatLkr(shopOutstanding),
       ]);
     }
 
-    const shopOutstanding = sortedBills.reduce((sum, r) => sum + (Number(r.outstandingAmount) || 0), 0);
     subtotalRowIndices.add(body.length);
     body.push([
       shop,
+      '',
       `${sortedBills.length} overdue bill${sortedBills.length === 1 ? '' : 's'} — shop total`,
       '',
       '',
       '',
       '',
+      formatLkr(shopBillTotal),
+      formatLkr(shopOutstanding),
       formatLkr(shopOutstanding),
     ]);
   }
@@ -283,11 +290,23 @@ export function downloadOverdueBillsPdf(rows, options = {}) {
   doc.setTextColor(0, 0, 0);
 
   const head = [
-    ['Shop', 'Bill details', 'Bill date', 'Days from bill date', 'Due date', 'Days overdue', 'Outstanding'],
+    [
+      'Shop',
+      'Invoice #',
+      'Bill details',
+      'Bill date',
+      'Days from bill',
+      'Due date',
+      'Days overdue',
+      'Bill amount',
+      'Pending amount from bill',
+      "Customer's Total Pending",
+    ],
   ];
   const { body, subtotalRowIndices } = buildGroupedTableBody(safeRows);
 
   const grandOutstanding = safeRows.reduce((sum, r) => sum + (Number(r.outstandingAmount) || 0), 0);
+  const grandBillTotal = safeRows.reduce((sum, r) => sum + (Number(r.billTotal) || 0), 0);
   const foot = [
     [
       '',
@@ -295,7 +314,10 @@ export function downloadOverdueBillsPdf(rows, options = {}) {
       '',
       '',
       '',
+      '',
       'Grand total',
+      formatLkr(grandBillTotal),
+      formatLkr(grandOutstanding),
       formatLkr(grandOutstanding),
     ],
   ];
@@ -306,7 +328,7 @@ export function downloadOverdueBillsPdf(rows, options = {}) {
     foot,
     startY: 31,
     margin: { top: 31, left: margin, right: margin, bottom: 16 },
-    styles: { fontSize: 8, cellPadding: 1.8, overflow: 'linebreak', valign: 'top' },
+    styles: { fontSize: 6.5, cellPadding: 1.3, overflow: 'linebreak', valign: 'top' },
     headStyles: {
       fillColor: [71, 85, 105],
       textColor: 255,
@@ -319,13 +341,16 @@ export function downloadOverdueBillsPdf(rows, options = {}) {
     },
     alternateRowStyles: { fillColor: [248, 250, 252] },
     columnStyles: {
-      0: { cellWidth: 26 },
-      1: { cellWidth: 44 },
-      2: { cellWidth: 20 },
-      3: { halign: 'right', cellWidth: 18 },
-      4: { cellWidth: 20 },
-      5: { halign: 'right', cellWidth: 16 },
-      6: { halign: 'right', cellWidth: 24 },
+      0: { cellWidth: 22 },
+      1: { cellWidth: 18 },
+      2: { cellWidth: 30 },
+      3: { cellWidth: 16 },
+      4: {halign: 'right', cellWidth: 14 },
+      5: { cellWidth: 16 },
+      6: {halign: 'right', cellWidth: 12 },
+      7: {halign: 'right', cellWidth: 20 },
+      8: {halign: 'right', cellWidth: 20 },
+      9: {halign: 'right', cellWidth: 22 },
     },
     tableWidth: pageW - margin * 2,
     showHead: 'everyPage',
@@ -334,7 +359,7 @@ export function downloadOverdueBillsPdf(rows, options = {}) {
       data.cell.styles.fontStyle = 'bold';
       data.cell.styles.fillColor = [241, 245, 249];
       data.cell.styles.textColor = [15, 23, 42];
-      if (data.column.index === 6) {
+      if (data.column.index === 9) {
         data.cell.styles.textColor = [190, 18, 60];
       }
     },

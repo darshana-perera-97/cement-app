@@ -1551,6 +1551,7 @@ function OverdueBillDetailContent({ row }) {
     <>
       <SummaryGrid>
         <SummaryField label="Customer" value={displayText(row.customerName)} className="col-span-2" />
+        <SummaryField label="Invoice #" value={displayText(row.invoiceNumber)} />
         <SummaryField label="Bill date" value={displayText(row.billDate)} />
         <SummaryField label="Due date" value={displayText(row.dueDate)} />
         <SummaryField
@@ -1563,9 +1564,9 @@ function OverdueBillDetailContent({ row }) {
           value={daysFromBillDate ?? '—'}
           valueClassName="tabular-nums"
         />
-        <SummaryField label="Bill total" value={formatMoney(row.billTotal)} />
+        <SummaryField label="Bill amount" value={formatMoney(row.billTotal)} />
         <SummaryField
-          label="Outstanding"
+          label="Pending amount from bill"
           value={formatMoney(row.outstandingAmount)}
           className="col-span-2 bg-rose-50 ring-rose-100"
           valueClassName="font-semibold text-rose-800 tabular-nums"
@@ -1590,6 +1591,7 @@ function PendingBillDetailContent({ row }) {
     <>
       <SummaryGrid>
         <SummaryField label="Customer" value={displayText(row.customerName)} className="col-span-2" />
+        <SummaryField label="Invoice #" value={displayText(row.invoiceNumber)} />
         <SummaryField label="Bill date" value={displayText(row.billDate)} />
         <SummaryField label="Due date" value={displayText(row.dueDate)} />
         {overdue ? (
@@ -1610,9 +1612,8 @@ function PendingBillDetailContent({ row }) {
           value={daysFromBillDate ?? '—'}
           valueClassName="tabular-nums"
         />
-        <SummaryField label="Bill total" value={formatMoney(row.billTotal)} />
         <SummaryField
-          label="Remaining"
+          label="Pending amount from bill"
           value={formatMoney(row.outstandingAmount)}
           className={outstandingTone}
           valueClassName={outstandingValueTone}

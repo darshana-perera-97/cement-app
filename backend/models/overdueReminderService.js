@@ -90,6 +90,7 @@ function getCustomerUnpaidBillRows(customer, bills, payments, overdueDates) {
       dueDate,
       outstandingAmount: outstanding,
       billTotal: total,
+      invoiceNumber: String(bill.invoiceNumber ?? '').trim(),
       details: billDetailsLine(bill),
       daysOverdue: isOverdue ? daysFromDueToToday(dueDate, todayYmd) : 0,
       isOverdue,

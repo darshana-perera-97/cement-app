@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { createPortal } from 'react-dom';
+import { Link } from 'react-router-dom';
 import { getApiBase } from '../apiBase';
 import { authFetch, getDisplayName, getUsername, isAdmin, isCollector, isManagerOrAdmin } from '../auth';
 import { formatBrandLabel, formatReportItemLabel, getCachedBrands } from './brandTheme';
@@ -22,6 +23,9 @@ import {
   stickyThead,
   useTablePagination,
 } from './tableToolbar';
+import { OverdueBillsTable } from './AnalyticsPage';
+import { downloadOverdueBillsPdf } from './overdueBillsPdf';
+import { buildPendingBillRows } from './pendingBills';
 import { buildChequeTableRows, cdmPortion, chequePortion, getPaymentCdmDeposits, getPaymentCheques, getPaymentOnlineTransfers, onlineTransferPortion } from './paymentCheques';
 import { downloadDailyCollectionsReportPdf } from './dailyCollectionsReportPdf';
 import {
@@ -133,14 +137,18 @@ function buildMonthlyBillRows(bills, settledByBillId, from, to, { unsettledOnly 
       const bagCount = Number(bill[brand.bagsField]) || 0;
       if (bagCount <= 0) continue;
       anyBrand = true;
+      const originalTotal = Number(bill.totalAmount) || 0;
       rows.push({
         rowKey: `${bill.id || date}-${brand.key}`,
+        billId: String(bill.id ?? '').trim(),
         date,
         shop,
+        invoiceNumber: String(bill.invoiceNumber ?? '').trim(),
         bagType: formatReportItemLabel(brand) || brand.label,
         brandKey: brand.key,
         bagCount,
         amount: brandLineFromBill(bill, brand.key),
+        totalAmount: Math.round(originalTotal * 100) / 100,
         settledDate,
         daysToSettle,
         spendDays,
@@ -148,14 +156,18 @@ function buildMonthlyBillRows(bills, settledByBillId, from, to, { unsettledOnly 
     }
 
     if (!anyBrand) {
+      const originalTotal = Number(bill.totalAmount) || 0;
       rows.push({
         rowKey: `${bill.id || date}-total`,
+        billId: String(bill.id ?? '').trim(),
         date,
         shop,
+        invoiceNumber: String(bill.invoiceNumber ?? '').trim(),
         bagType: '—',
         brandKey: '',
         bagCount: 0,
-        amount: Number(bill.totalAmount) || 0,
+        amount: originalTotal,
+        totalAmount: Math.round(originalTotal * 100) / 100,
         settledDate,
         daysToSettle,
         spendDays,
@@ -1387,11 +1399,18 @@ function PerShopReportSections({
   );
 }
 
-function Card({ title, subtitle, children }) {
+function Card({ title, subtitle, children, headerExtra = null }) {
   return (
     <div className="rounded-[20px] bg-white p-5 shadow-lg shadow-slate-200/40 ring-1 ring-slate-100 sm:p-6">
-      <h2 className="text-sm font-bold text-slate-900">{title}</h2>
-      {subtitle ? <p className="mt-0.5 text-xs text-slate-500">{subtitle}</p> : null}
+      <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
+        <div className="min-w-0 flex-1">
+          <h2 className="text-sm font-bold text-slate-900">{title}</h2>
+          {subtitle ? <p className="mt-0.5 text-xs text-slate-500">{subtitle}</p> : null}
+        </div>
+        {headerExtra ? (
+          <div className="w-full min-w-0 sm:w-auto sm:shrink-0 sm:pt-0.5">{headerExtra}</div>
+        ) : null}
+      </div>
       <div className="mt-4">{children}</div>
     </div>
   );
@@ -1488,6 +1507,8 @@ export default function ReportsPage() {
   const [collectorDisplayName, setCollectorDisplayName] = useState('');
   const [collectorSession, setCollectorSession] = useState(null);
   const [printSummaryOpen, setPrintSummaryOpen] = useState(false);
+  const [overdueBills, setOverdueBills] = useState([]);
+  const [overdueSearch, setOverdueSearch] = useState('');
 
   const collectorReportsView = isCollector();
   const showDailyCollectionsReport = isManagerOrAdmin() || collectorReportsView;
@@ -1506,25 +1527,29 @@ export default function ReportsPage() {
     setError(null);
     try {
       if (collectorReportsView) {
-        const [billsRes, paymentsRes, customersRes, meRes, promoRes, returnsRes] = await Promise.all([
-          authFetch(`${apiBase}/api/bills`),
-          authFetch(`${apiBase}/api/payments`),
-          authFetch(`${apiBase}/api/customers`),
-          authFetch(`${apiBase}/api/me`),
-          fetch(`${apiBase}/api/promotions`),
-          fetch(`${apiBase}/api/returns`),
-        ]);
+        const [billsRes, paymentsRes, customersRes, meRes, promoRes, returnsRes, overdueRes] =
+          await Promise.all([
+            authFetch(`${apiBase}/api/bills`),
+            authFetch(`${apiBase}/api/payments`),
+            authFetch(`${apiBase}/api/customers`),
+            authFetch(`${apiBase}/api/me`),
+            fetch(`${apiBase}/api/promotions`),
+            fetch(`${apiBase}/api/returns`),
+            authFetch(`${apiBase}/api/overdue-bills`),
+          ]);
         if (!billsRes.ok) throw new Error('Failed to load bills');
         if (!paymentsRes.ok) throw new Error('Failed to load payments');
         if (!customersRes.ok) throw new Error('Failed to load customers');
 
-        const [billsData, paymentsData, customersData, promoData, returnsData] = await Promise.all([
-          billsRes.json(),
-          paymentsRes.json(),
-          customersRes.json(),
-          promoRes.ok ? promoRes.json() : Promise.resolve([]),
-          returnsRes.ok ? returnsRes.json() : Promise.resolve([]),
-        ]);
+        const [billsData, paymentsData, customersData, promoData, returnsData, overdueData] =
+          await Promise.all([
+            billsRes.json(),
+            paymentsRes.json(),
+            customersRes.json(),
+            promoRes.ok ? promoRes.json() : Promise.resolve([]),
+            returnsRes.ok ? returnsRes.json() : Promise.resolve([]),
+            overdueRes.ok ? overdueRes.json() : Promise.resolve([]),
+          ]);
 
         let session = {
           id: '',
@@ -1566,6 +1591,7 @@ export default function ReportsPage() {
         setCustomers(customersList);
         setPromotions(Array.isArray(promoData) ? promoData : []);
         setReturnsRows(Array.isArray(returnsData) ? returnsData : []);
+        setOverdueBills(Array.isArray(overdueData) ? overdueData : []);
         setLoads([]);
         setDailyStockDays([]);
         setCollectionStaff([]);
@@ -1608,6 +1634,7 @@ export default function ReportsPage() {
       setCustomers(Array.isArray(customersData) ? customersData : []);
       setPromotions(Array.isArray(promoData) ? promoData : []);
       setReturnsRows(Array.isArray(returnsData) ? returnsData : []);
+      setOverdueBills([]);
       setDailyStockDays(Array.isArray(dailyData?.days) ? dailyData.days : []);
       setCollectionStaff(Array.isArray(collectionStaffData) ? collectionStaffData : []);
       setCollectorSession(null);
@@ -1619,6 +1646,7 @@ export default function ReportsPage() {
       setCustomers([]);
       setPromotions([]);
       setReturnsRows([]);
+      setOverdueBills([]);
       setDailyStockDays([]);
       setCollectionStaff([]);
       setCollectorSession(null);
@@ -1803,10 +1831,85 @@ export default function ReportsPage() {
     [bills, billSettledDateLookup, billsMonthRange],
   );
 
-  const pendingBillRows = useMemo(
-    () => buildMonthlyBillRows(bills, billSettledDateLookup, '', '', { unsettledOnly: true }),
-    [bills, billSettledDateLookup],
-  );
+  const outstandingByBillId = useMemo(() => {
+    const map = new Map();
+    const rows = buildPendingBillRows(customers, bills, payments, {
+      promotions,
+      returnsRows,
+    });
+    for (const row of rows) {
+      const id = String(row.id ?? '').trim();
+      if (!id || row.isOpeningBalance || row.isReturnCheque) continue;
+      map.set(id, Number(row.outstandingAmount) || 0);
+    }
+    return map;
+  }, [customers, bills, payments, promotions, returnsRows]);
+
+  const pendingBillRows = useMemo(() => {
+    const rows = [];
+    for (const bill of Array.isArray(bills) ? bills : []) {
+      const id = String(bill.id ?? '').trim();
+      if (!id || !outstandingByBillId.has(id)) continue;
+      const outstanding = Number(outstandingByBillId.get(id)) || 0;
+      if (outstanding <= 0.009) continue;
+
+      const date = String(bill.date ?? '').slice(0, 10);
+      const shop = String(bill.customerName ?? '').trim() || '—';
+      const originalTotal = Number(bill.totalAmount) || 0;
+      const spendDays = daysFromYmdToToday(date);
+
+      let anyBrand = false;
+      for (const brand of brands) {
+        const bagCount = Number(bill[brand.bagsField]) || 0;
+        if (bagCount <= 0) continue;
+        anyBrand = true;
+        rows.push({
+          rowKey: `${bill.id || date}-${brand.key}`,
+          billId: id,
+          date,
+          shop,
+          invoiceNumber: String(bill.invoiceNumber ?? '').trim(),
+          bagType: formatReportItemLabel(brand) || brand.label,
+          brandKey: brand.key,
+          bagCount,
+          amount: brandLineFromBill(bill, brand.key),
+          totalAmount: Math.round(originalTotal * 100) / 100,
+          pendingAmount: Math.round(outstanding * 100) / 100,
+          settledDate: '',
+          daysToSettle: null,
+          spendDays,
+        });
+      }
+
+      if (!anyBrand) {
+        rows.push({
+          rowKey: `${bill.id || date}-total`,
+          billId: id,
+          date,
+          shop,
+          invoiceNumber: String(bill.invoiceNumber ?? '').trim(),
+          bagType: '—',
+          brandKey: '',
+          bagCount: 0,
+          amount: Math.round(outstanding * 100) / 100,
+          totalAmount: Math.round(originalTotal * 100) / 100,
+          pendingAmount: Math.round(outstanding * 100) / 100,
+          settledDate: '',
+          daysToSettle: null,
+          spendDays,
+        });
+      }
+    }
+
+    rows.sort((a, b) => {
+      const byDate = a.date.localeCompare(b.date);
+      if (byDate !== 0) return byDate;
+      const byShop = a.shop.localeCompare(b.shop);
+      if (byShop !== 0) return byShop;
+      return a.bagType.localeCompare(b.bagType);
+    });
+    return rows;
+  }, [bills, outstandingByBillId, brands]);
 
   const companyUnloadRows = useMemo(
     () => buildCompanyUnloadRows(bills, promotions, brands),
@@ -1891,11 +1994,16 @@ export default function ReportsPage() {
       return rowMatchesQuery(billsMonthSearch, [
         r.date,
         r.shop,
+        r.invoiceNumber,
         r.bagType,
         r.bagCount,
         r.bagCount.toLocaleString(),
         r.amount,
         money(r.amount),
+        r.totalAmount,
+        money(r.totalAmount),
+        r.pendingAmount,
+        money(r.pendingAmount),
         r.settledDate,
         r.daysToSettle,
         r.spendDays,
@@ -1903,17 +2011,43 @@ export default function ReportsPage() {
     });
   }, [sourceBillRows, billsMonthShop, billsMonthSearch]);
 
-  const monthlyBillTotals = useMemo(
-    () =>
-      filteredMonthlyBillRows.reduce(
-        (acc, r) => ({
+  const pendingByShopForBillsReport = useMemo(() => {
+    if (!billsReportIsPending) return new Map();
+    const map = new Map();
+    const seenBills = new Set();
+    for (const r of filteredMonthlyBillRows) {
+      const billKey = r.billId || r.rowKey;
+      if (seenBills.has(billKey)) continue;
+      seenBills.add(billKey);
+      const shop = String(r.shop ?? '').trim() || '—';
+      map.set(shop, (map.get(shop) || 0) + (Number(r.pendingAmount) || 0));
+    }
+    return map;
+  }, [billsReportIsPending, filteredMonthlyBillRows]);
+
+  const monthlyBillTotals = useMemo(() => {
+    const seenBills = new Set();
+    return filteredMonthlyBillRows.reduce(
+      (acc, r) => {
+        const next = {
           bagCount: acc.bagCount + r.bagCount,
           amount: acc.amount + r.amount,
-        }),
-        { bagCount: 0, amount: 0 },
-      ),
-    [filteredMonthlyBillRows],
-  );
+          totalAmount: acc.totalAmount,
+          pendingAmount: acc.pendingAmount,
+        };
+        if (billsReportIsPending) {
+          const billKey = r.billId || r.rowKey;
+          if (!seenBills.has(billKey)) {
+            seenBills.add(billKey);
+            next.totalAmount += Number(r.totalAmount) || 0;
+            next.pendingAmount += Number(r.pendingAmount) || 0;
+          }
+        }
+        return next;
+      },
+      { bagCount: 0, amount: 0, totalAmount: 0, pendingAmount: 0 },
+    );
+  }, [filteredMonthlyBillRows, billsReportIsPending]);
 
   const billsMonthFilterNote = useMemo(() => {
     const parts = [];
@@ -2062,6 +2196,24 @@ export default function ReportsPage() {
     if (!collectionsCollectorId) return 'All staff';
     return staffUserLabel(selectedCollectionStaff) || '—';
   }, [collectorReportsView, collectorDisplayName, collectionsCollectorId, selectedCollectionStaff]);
+
+  const filteredOverdueBills = useMemo(() => {
+    return overdueBills.filter((row) =>
+      rowMatchesQuery(overdueSearch, [
+        row.customerName,
+        row.details,
+        row.billDate,
+        row.dueDate,
+        row.outstandingAmount,
+        row.daysOverdue,
+        row.daysFromBillDate,
+      ]),
+    );
+  }, [overdueBills, overdueSearch]);
+
+  const handleDownloadCollectorOverduePdf = useCallback(() => {
+    downloadOverdueBillsPdf(overdueBills);
+  }, [overdueBills]);
 
   const handleDownloadAllCollectionsPdf = () => {
     downloadAllCollectionsReportPdf({
@@ -3053,7 +3205,7 @@ export default function ReportsPage() {
         <h1 className="text-lg font-bold text-slate-900">Reports</h1>
         <p className="mt-1 text-sm text-slate-500">
           {collectorReportsView
-            ? 'Daily collections, all collections, company unloading, monthly bills, cement bags per shop, and settled collections for your assigned shops.'
+            ? 'Daily collections, overdue bills, all collections, company unloading, monthly bills, cement bags per shop, and settled collections for your assigned shops.'
             : showDailyCollectionsReport
               ? 'Daily collections, all collections, and the company unloading report, plus monthly summaries and downloadable reports.'
               : 'Company unloading report, monthly summaries, balances, and downloadable reports.'}
@@ -3891,6 +4043,68 @@ export default function ReportsPage() {
         </Card>
       ) : null}
 
+      {collectorReportsView ? (
+        <Card
+          title="Overdue bills"
+          subtitle="Unpaid credit bills past the payment window for your assigned shops — same list as on Analytics."
+          headerExtra={
+            <div className="flex w-full flex-col gap-2 sm:w-auto sm:flex-row sm:flex-wrap sm:items-center sm:justify-end">
+              <button
+                type="button"
+                onClick={handleDownloadCollectorOverduePdf}
+                disabled={loading || overdueBills.length === 0}
+                className="inline-flex w-full items-center justify-center rounded-xl border border-slate-200 bg-white px-3 py-2.5 text-sm font-semibold text-slate-700 shadow-sm ring-1 ring-slate-100 transition hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-50 sm:w-auto sm:px-4 sm:py-2"
+              >
+                Download Overdue Bills
+              </button>
+              <Link
+                to="/dashboard/overdue-bills"
+                className="inline-flex w-full items-center justify-center rounded-xl bg-indigo-600 px-4 py-2.5 text-sm font-semibold text-white shadow-md shadow-indigo-500/25 transition hover:bg-indigo-700 sm:w-auto sm:py-2"
+              >
+                View all
+              </Link>
+            </div>
+          }
+        >
+          <TableFiltersBar
+            className="!bg-slate-50/90 shadow-none"
+            hint={
+              loading
+                ? null
+                : overdueBills.length === 0
+                  ? 'No overdue bills — all are within payment terms or fully allocated by payments.'
+                  : `Showing ${filteredOverdueBills.length} of ${overdueBills.length} overdue bill${
+                      overdueBills.length === 1 ? '' : 's'
+                    }${overdueSearch.trim() ? ' (search)' : ''}.`
+            }
+          >
+            <label className={filterLabel}>
+              Search
+              <input
+                type="search"
+                value={overdueSearch}
+                onChange={(e) => setOverdueSearch(e.target.value)}
+                placeholder="Customer, stock, dates, amount…"
+                className={filterControl}
+              />
+            </label>
+          </TableFiltersBar>
+          {loading ? (
+            <div className="mt-4 py-10 text-center text-sm text-slate-500">
+              <LoadingSpinner />
+            </div>
+          ) : (
+            <div className="mt-4">
+              <OverdueBillsTable
+                rows={filteredOverdueBills}
+                totalLoadedCount={overdueBills.length}
+                resetKey={overdueSearch}
+              />
+            </div>
+          )}
+        </Card>
+      ) : null}
+
       <Card
         title="Unloading report for Company"
         subtitle={
@@ -4586,7 +4800,7 @@ export default function ReportsPage() {
               type="search"
               value={billsMonthSearch}
               onChange={(e) => setBillsMonthSearch(e.target.value)}
-              placeholder="Shop, bag type, date, amount…"
+              placeholder="Shop, invoice #, bag type, date, amount…"
               className={filterControl}
             />
           </label>
@@ -4617,62 +4831,118 @@ export default function ReportsPage() {
                   title={r.shop}
                   subtitle={r.date}
                   badge={r.bagType !== '—' ? r.bagType : null}
-                  fields={[
-                    { label: 'Bags', value: r.bagCount.toLocaleString() },
-                    { label: 'Amount', value: money(r.amount) },
-                    { label: 'Spend days', value: r.spendDays != null ? r.spendDays : '—' },
-                    { label: 'Settled', value: r.settledDate || '—' },
-                    { label: 'Days', value: r.daysToSettle != null ? r.daysToSettle : '—' },
-                  ]}
+                  fields={
+                    billsReportIsPending
+                      ? [
+                          { label: 'Invoice #', value: r.invoiceNumber || '—' },
+                          { label: 'Bags', value: r.bagCount.toLocaleString() },
+                          { label: 'Total Bill amount', value: money(r.totalAmount) },
+                          {
+                            label: 'Pending amount from bill',
+                            value: money(r.pendingAmount),
+                          },
+                          { label: 'Spend days', value: r.spendDays != null ? r.spendDays : '—' },
+                          { label: 'Settled', value: r.settledDate || '—' },
+                          { label: 'Days', value: r.daysToSettle != null ? r.daysToSettle : '—' },
+                          {
+                            label: "Customer's Total Pending",
+                            value: money(
+                              pendingByShopForBillsReport.get(String(r.shop ?? '').trim() || '—') || 0,
+                            ),
+                          },
+                        ]
+                      : [
+                          { label: 'Invoice #', value: r.invoiceNumber || '—' },
+                          { label: 'Bags', value: r.bagCount.toLocaleString() },
+                          { label: 'Amount', value: money(r.amount) },
+                          { label: 'Spend days', value: r.spendDays != null ? r.spendDays : '—' },
+                          { label: 'Settled', value: r.settledDate || '—' },
+                          { label: 'Days', value: r.daysToSettle != null ? r.daysToSettle : '—' },
+                        ]
+                  }
                 />
               ))}
-              <div className="flex items-center justify-between gap-3 rounded-2xl bg-indigo-50 px-4 py-3 text-sm font-semibold text-slate-900 ring-1 ring-indigo-100">
-                <span>
-                  Total ({filteredMonthlyBillRows.length} line
-                  {filteredMonthlyBillRows.length === 1 ? '' : 's'})
-                </span>
-                <span className="tabular-nums text-indigo-900">
-                  {monthlyBillTotals.bagCount.toLocaleString()} bags · {money(monthlyBillTotals.amount)}
-                </span>
+              <div className="flex flex-col gap-1 rounded-2xl bg-indigo-50 px-4 py-3 text-sm font-semibold text-slate-900 ring-1 ring-indigo-100">
+                <div className="flex items-center justify-between gap-3">
+                  <span>
+                    Total ({filteredMonthlyBillRows.length} line
+                    {filteredMonthlyBillRows.length === 1 ? '' : 's'})
+                  </span>
+                  <span className="tabular-nums text-indigo-900">
+                    {monthlyBillTotals.bagCount.toLocaleString()} bags
+                    {billsReportIsPending ? '' : ` · ${money(monthlyBillTotals.amount)}`}
+                  </span>
+                </div>
+                {billsReportIsPending ? (
+                  <p className="text-xs font-medium text-indigo-800/80">
+                    Total Bill amount {money(monthlyBillTotals.totalAmount)} · Customer&apos;s Total
+                    Pending {money(monthlyBillTotals.pendingAmount)}
+                  </p>
+                ) : null}
               </div>
             </>
           )}
         </div>
 
         <div className={`mt-5 hidden sm:block ${scrollTableWrap}`}>
-          <table className="w-full min-w-[900px] data-table border-separate border-spacing-0 text-left text-sm">
+          <table
+            className={`w-full data-table border-separate border-spacing-0 text-left text-sm ${
+              billsReportIsPending ? 'min-w-[1100px]' : 'min-w-[900px]'
+            }`}
+          >
             <thead className={stickyThead}>
               <tr className="text-xs font-semibold uppercase tracking-wide text-slate-500">
                 <th className={`whitespace-nowrap px-4 py-3 ${stickyFirstTh}`}>Date</th>
                 <th className="whitespace-nowrap px-4 py-3">Shop name</th>
+                <th className="whitespace-nowrap px-4 py-3">Invoice #</th>
                 <th className="whitespace-nowrap px-4 py-3">Bag type</th>
                 <th className="whitespace-nowrap px-4 py-3 text-right">Bag count</th>
-                <th className="whitespace-nowrap px-4 py-3 text-right">Amount</th>
+                {billsReportIsPending ? (
+                  <>
+                    <th className="whitespace-nowrap px-4 py-3 text-right">Total Bill amount</th>
+                    <th className="whitespace-nowrap px-4 py-3 text-right">Pending amount from bill</th>
+                  </>
+                ) : (
+                  <th className="whitespace-nowrap px-4 py-3 text-right">Amount</th>
+                )}
                 <th className="whitespace-nowrap px-4 py-3 text-right">Spend days</th>
                 <th className="whitespace-nowrap px-4 py-3">Bill settled date</th>
                 <th className="whitespace-nowrap px-4 py-3 text-right">Days to settle</th>
+                {billsReportIsPending ? (
+                  <th className="whitespace-nowrap px-4 py-3 text-right">Customer&apos;s Total Pending</th>
+                ) : null}
               </tr>
             </thead>
             <tbody>
               {loading ? (
                 <tr>
-                  <td colSpan={8} className="px-4 py-8 text-center text-slate-500">
+                  <td
+                    colSpan={billsReportIsPending ? 11 : 9}
+                    className="px-4 py-8 text-center text-slate-500"
+                  >
                     <LoadingSpinner />
                   </td>
                 </tr>
               ) : filteredMonthlyBillRows.length === 0 ? (
                 <tr>
-                  <td colSpan={8} className="px-4 py-8 text-center text-slate-500">
+                  <td
+                    colSpan={billsReportIsPending ? 11 : 9}
+                    className="px-4 py-8 text-center text-slate-500"
+                  >
                     {billsMonthEmptyMessage}
                   </td>
                 </tr>
               ) : (
                 pagedMonthlyBillRows.map((r) => {
                   const brand = brands.find((b) => b.key === r.brandKey);
+                  const shopKey = String(r.shop ?? '').trim() || '—';
                   return (
                     <tr key={r.rowKey} className="border-t border-slate-100 hover:bg-slate-50/80">
                       <td className={`whitespace-nowrap px-4 py-3 tabular-nums text-slate-600 ${stickyFirstTd}`}>{r.date}</td>
                       <td className="whitespace-nowrap px-4 py-3 font-medium text-slate-900">{r.shop}</td>
+                      <td className="whitespace-nowrap px-4 py-3 font-medium tabular-nums text-slate-800">
+                        {r.invoiceNumber || '—'}
+                      </td>
                       <td className="whitespace-nowrap px-4 py-3">
                         {r.bagType !== '—' ? (
                           <span
@@ -4689,9 +4959,20 @@ export default function ReportsPage() {
                       <td className="whitespace-nowrap px-4 py-3 text-right tabular-nums text-slate-800">
                         {r.bagCount.toLocaleString()}
                       </td>
-                      <td className="whitespace-nowrap px-4 py-3 text-right font-semibold tabular-nums text-slate-900">
-                        {money(r.amount)}
-                      </td>
+                      {billsReportIsPending ? (
+                        <>
+                          <td className="whitespace-nowrap px-4 py-3 text-right tabular-nums text-slate-600">
+                            {money(r.totalAmount)}
+                          </td>
+                          <td className="whitespace-nowrap px-4 py-3 text-right font-semibold tabular-nums text-slate-900">
+                            {money(r.pendingAmount)}
+                          </td>
+                        </>
+                      ) : (
+                        <td className="whitespace-nowrap px-4 py-3 text-right font-semibold tabular-nums text-slate-900">
+                          {money(r.amount)}
+                        </td>
+                      )}
                       <td className="whitespace-nowrap px-4 py-3 text-right tabular-nums text-slate-600">
                         {r.spendDays != null ? r.spendDays : '—'}
                       </td>
@@ -4701,6 +4982,11 @@ export default function ReportsPage() {
                       <td className="whitespace-nowrap px-4 py-3 text-right tabular-nums text-slate-600">
                         {r.daysToSettle != null ? r.daysToSettle : '—'}
                       </td>
+                      {billsReportIsPending ? (
+                        <td className="whitespace-nowrap px-4 py-3 text-right font-semibold tabular-nums text-slate-800">
+                          {money(pendingByShopForBillsReport.get(shopKey) || 0)}
+                        </td>
+                      ) : null}
                     </tr>
                   );
                 })
@@ -4709,17 +4995,34 @@ export default function ReportsPage() {
             {!loading && filteredMonthlyBillRows.length > 0 ? (
               <tfoot>
                 <tr className="border-t-2 border-slate-200 bg-indigo-50/60 font-semibold text-slate-900">
-                  <td className="px-4 py-3" colSpan={3}>
+                  <td className="px-4 py-3" colSpan={4}>
                     Total ({filteredMonthlyBillRows.length} line{filteredMonthlyBillRows.length === 1 ? '' : 's'})
                   </td>
                   <td className="whitespace-nowrap px-4 py-3 text-right tabular-nums">
                     {monthlyBillTotals.bagCount.toLocaleString()}
                   </td>
-                  <td className="whitespace-nowrap px-4 py-3 text-right tabular-nums text-indigo-900">
-                    {money(monthlyBillTotals.amount)}
-                  </td>
-                  <td className="px-4 py-3" />
-                  <td className="px-4 py-3" colSpan={2} />
+                  {billsReportIsPending ? (
+                    <>
+                      <td className="whitespace-nowrap px-4 py-3 text-right tabular-nums text-slate-700">
+                        {money(monthlyBillTotals.totalAmount)}
+                      </td>
+                      <td className="whitespace-nowrap px-4 py-3 text-right tabular-nums text-indigo-900">
+                        {money(monthlyBillTotals.pendingAmount)}
+                      </td>
+                      <td className="px-4 py-3" colSpan={3} />
+                      <td className="whitespace-nowrap px-4 py-3 text-right tabular-nums text-indigo-900">
+                        {money(monthlyBillTotals.pendingAmount)}
+                      </td>
+                    </>
+                  ) : (
+                    <>
+                      <td className="whitespace-nowrap px-4 py-3 text-right tabular-nums text-indigo-900">
+                        {money(monthlyBillTotals.amount)}
+                      </td>
+                      <td className="px-4 py-3" />
+                      <td className="px-4 py-3" colSpan={2} />
+                    </>
+                  )}
                 </tr>
               </tfoot>
             ) : null}

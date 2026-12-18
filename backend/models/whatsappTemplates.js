@@ -230,15 +230,28 @@ function unloadBagLines(record, products = []) {
   return lines;
 }
 
-function formatBillLine({ billDate, dueDate, outstandingAmount, details, daysOverdue, hideFinancialDetails }) {
-  const datePart = `Bill ${formatDate(billDate)}`;
+function formatBillLine({
+  billDate,
+  dueDate,
+  outstandingAmount,
+  billTotal,
+  invoiceNumber,
+  details,
+  daysOverdue,
+  hideFinancialDetails,
+}) {
+  const invoice = String(invoiceNumber ?? '').trim();
+  const invoicePart = invoice ? `Invoice ${invoice}` : `Bill ${formatDate(billDate)}`;
+  const datePart = invoice ? ` · ${formatDate(billDate)}` : '';
   const duePart = dueDate ? ` · due ${formatDate(dueDate)}` : '';
   const overduePart = daysOverdue > 0 ? ` · ${daysOverdue}d overdue` : '';
   const detailPart = details ? ` · ${details}` : '';
   if (hideFinancialDetails) {
-    return `• ${datePart}${duePart}${overduePart}${detailPart}`;
+    return `• ${invoicePart}${datePart}${duePart}${overduePart}${detailPart}`;
   }
-  return `• ${datePart}${duePart}${overduePart} — ${formatMoney(outstandingAmount)}${detailPart}`;
+  const totalPart =
+    billTotal != null && Number(billTotal) > 0 ? ` · total ${formatMoney(billTotal)}` : '';
+  return `• ${invoicePart}${datePart}${duePart}${overduePart} — pending ${formatMoney(outstandingAmount)}${totalPart}${detailPart}`;
 }
 
 function buildOverdueBalanceWhatsApp({
@@ -257,19 +270,39 @@ function buildOverdueBalanceWhatsApp({
     `Date: ${formatDate(new Date().toISOString().slice(0, 10))}`,
   ];
 
-  if (overdueBills.length > 0) {
+  const showOverdue = shareMode === 'overdue_only' || shareMode === 'both';
+  const showPending = shareMode === 'pending_only' || shareMode === 'both';
+
+  if (showOverdue && overdueBills.length > 0) {
     lines.push('', '*Overdue bills*');
     for (const bill of overdueBills) {
-      lines.push(formatBillLine({ ...bill, hideFinancialDetails: false }));
+      lines.push(formatBillLine({ ...bill, hideFinancialDetails }));
     }
-    if (totalOverdueAmount > 0) {
-      lines.push('', `*Total overdue:* ${formatMoney(totalOverdueAmount)}`);
+    if (!hideFinancialDetails && totalOverdueAmount > 0) {
+      lines.push('', `*Total overdue amount:* ${formatMoney(totalOverdueAmount)}`);
     }
   }
 
-  if (shareMode === 'pending_only' || shareMode === 'both') {
-    if (totalPendingAmount > 0) {
-      lines.push('', `*Total pending balance:* ${formatMoney(totalPendingAmount)}`);
+  if (showPending) {
+    const pendingOnlyRows =
+      shareMode === 'pending_only'
+        ? pendingBills
+        : pendingBills.filter((b) => !(Number(b.daysOverdue) > 0));
+    if (shareMode === 'pending_only' && pendingOnlyRows.length > 0) {
+      lines.push('', '*Pending bills*');
+      for (const bill of pendingOnlyRows) {
+        lines.push(formatBillLine({ ...bill, hideFinancialDetails }));
+      }
+    } else if (shareMode === 'both' && pendingOnlyRows.length > 0) {
+      lines.push('', '*Other pending bills*');
+      for (const bill of pendingOnlyRows) {
+        lines.push(formatBillLine({ ...bill, hideFinancialDetails }));
+      }
+    }
+    if (!hideFinancialDetails && totalPendingAmount > 0) {
+      lines.push('', `*Total pending amount:* ${formatMoney(totalPendingAmount)}`);
+    } else if (hideFinancialDetails && pendingBills.length > 0 && overdueBills.length === 0) {
+      lines.push('', 'You have unpaid bills on your account.');
     }
   }
 
@@ -281,7 +314,9 @@ function buildOverdueBalanceWhatsApp({
       ? totalPendingAmount
       : totalOverdueAmount;
   return {
-    preview: `Balance reminder — ${formatMoney(previewAmount)} · ${customer.name}`,
+    preview: hideFinancialDetails
+      ? `Balance reminder · ${customer.name}`
+      : `Balance reminder — ${formatMoney(previewAmount)} · ${customer.name}`,
     text: lines.join('\n'),
   };
 }

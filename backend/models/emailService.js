@@ -74,6 +74,7 @@ async function sendCustomerEmail({ type, customer, record, remainingAmount, refe
       built = buildOverdueBalanceEmail({
         customer,
         overdueBills: payload.overdueBills,
+        pendingBills: payload.pendingBills,
         totalOverdueAmount: payload.totalOverdueAmount,
         totalPendingAmount: payload.totalPendingAmount,
         shareMode: payload.shareMode,

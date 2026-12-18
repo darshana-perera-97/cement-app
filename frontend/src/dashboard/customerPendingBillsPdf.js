@@ -9,7 +9,17 @@ const SCOPE_LABELS = {
   within: 'Within terms',
 };
 
-const PDF_HEAD = [['Bill date', 'Details', 'Due date', 'Bill total (LKR)', 'Remaining (LKR)', 'Status']];
+const PDF_HEAD = [
+  [
+    'Bill date',
+    'Invoice #',
+    'Details',
+    'Due date',
+    'Pending amount from bill (LKR)',
+    'Status',
+    "Customer's Total Pending (LKR)",
+  ],
+];
 
 function formatLkr(n) {
   return new Intl.NumberFormat(undefined, {
@@ -74,28 +84,35 @@ function addPageFooters(doc) {
  * Download the pending bills shown for one customer (current tab).
  * @param {object} customer
  * @param {Array} rows
- * @param {{ scope?: 'remaining' | 'overdue' | 'within', generatedAt?: Date }} options
+ * @param {{ scope?: 'remaining' | 'overdue' | 'within', generatedAt?: Date, customerPendingTotal?: number }} options
  */
 export function downloadCustomerPendingBillsPdf(customer, rows, options = {}) {
-  const { scope = 'remaining', generatedAt = new Date() } = options;
+  const { scope = 'remaining', generatedAt = new Date(), customerPendingTotal } = options;
   const list = Array.isArray(rows) ? rows : [];
   const customerName = String(customer?.name ?? '').trim() || 'Customer';
   const label = scopeLabel(scope);
-  const remainingTotal = list.reduce((sum, row) => sum + (Number(row.outstandingAmount) || 0), 0);
-  const billTotal = list.reduce((sum, row) => sum + (Number(row.billTotal) || 0), 0);
+  const visibleTotal = list.reduce((sum, row) => sum + (Number(row.outstandingAmount) || 0), 0);
+  const customerTotal =
+    customerPendingTotal != null && Number.isFinite(Number(customerPendingTotal))
+      ? Number(customerPendingTotal)
+      : visibleTotal;
+  const overdueTotal = list
+    .filter(isOverdueRow)
+    .reduce((sum, row) => sum + (Number(row.outstandingAmount) || 0), 0);
   const overdueIndices = new Set();
 
   const body = list.map((row, index) => {
     if (isOverdueRow(row)) overdueIndices.add(index);
     return [
       billDateLabel(row),
+      String(row.invoiceNumber ?? '').trim() || '—',
       String(row.details ?? '')
         .replace(/\s+/g, ' ')
         .trim() || '—',
       dateCell(row.dueDate),
-      formatLkr(row.billTotal),
       formatLkr(row.outstandingAmount),
       statusLabel(row),
+      formatLkr(customerTotal),
     ];
   });
 
@@ -134,7 +151,7 @@ export function downloadCustomerPendingBillsPdf(customer, rows, options = {}) {
   doc.text(`Generated: ${dateStr}`, MARGIN, metaY);
   metaY += 5;
   doc.text(
-    `${label} · ${list.length} bill${list.length === 1 ? '' : 's'} · Remaining ${formatLkr(remainingTotal)} LKR`,
+    `${label} · ${list.length} bill${list.length === 1 ? '' : 's'} · Customer's Total Pending ${formatLkr(customerTotal)} LKR · Overdue ${formatLkr(overdueTotal)} LKR`,
     MARGIN,
     metaY,
   );
@@ -149,18 +166,33 @@ export function downloadCustomerPendingBillsPdf(customer, rows, options = {}) {
 
   const tableStartY = metaY + note.length * 4 + 4;
   const footLabel =
-    scope === 'overdue' ? 'Total overdue' : scope === 'within' ? 'Total within terms' : 'Total remaining';
+    scope === 'overdue'
+      ? 'Total overdue amount'
+      : scope === 'within'
+        ? 'Total within terms'
+        : 'Total pending amount';
   const foot = [
-    ['', '', footLabel, formatLkr(billTotal), formatLkr(remainingTotal), `${list.length} bill${list.length === 1 ? '' : 's'}`],
+    [
+      '',
+      '',
+      '',
+      footLabel,
+      formatLkr(visibleTotal),
+      `${list.length} bill${list.length === 1 ? '' : 's'}`,
+      formatLkr(customerTotal),
+    ],
   ];
 
   autoTable(doc, {
     head: PDF_HEAD,
-    body: body.length > 0 ? body : [['—', 'No pending bills', '—', '0.00', '0.00', '—']],
+    body:
+      body.length > 0
+        ? body
+        : [['—', '—', 'No pending bills', '—', '0.00', '—', '0.00']],
     foot,
     startY: tableStartY,
     margin: { top: tableStartY, left: MARGIN, right: MARGIN, bottom: 16 },
-    styles: { fontSize: 8, cellPadding: 1.6, overflow: 'linebreak', valign: 'middle' },
+    styles: { fontSize: 7.5, cellPadding: 1.5, overflow: 'linebreak', valign: 'middle' },
     headStyles: {
       fillColor: [71, 85, 105],
       textColor: 255,
@@ -173,12 +205,13 @@ export function downloadCustomerPendingBillsPdf(customer, rows, options = {}) {
     },
     alternateRowStyles: { fillColor: [248, 250, 252] },
     columnStyles: {
-      0: { cellWidth: 28 },
-      1: { cellWidth: 54 },
-      2: { cellWidth: 24 },
-      3: { halign: 'right', cellWidth: 28 },
-      4: { halign: 'right', cellWidth: 28 },
-      5: { cellWidth: tableW - 28 - 54 - 24 - 28 - 28 },
+      0: { cellWidth: 24 },
+      1: { cellWidth: 22 },
+      2: { cellWidth: 40 },
+      3: { cellWidth: 22 },
+      4: {halign: 'right', cellWidth: 26 },
+      5: { cellWidth: 22 },
+      6: {halign: 'right', cellWidth: tableW - 24 - 22 - 40 - 22 - 26 - 22 },
     },
     tableWidth: tableW,
     showHead: 'everyPage',

@@ -486,16 +486,51 @@ export function OverdueBillsTable({ rows, totalLoadedCount, defaultPageSize = 10
     () => rows.slice(pagination.offset, pagination.offset + pagination.pageSize),
     [rows, pagination.offset, pagination.pageSize],
   );
+  const totals = useMemo(
+    () =>
+      rows.reduce(
+        (acc, row) => ({
+          billTotal: acc.billTotal + (Number(row.billTotal) || 0),
+          pending: acc.pending + (Number(row.outstandingAmount) || 0),
+        }),
+        { billTotal: 0, pending: 0 },
+      ),
+    [rows],
+  );
+
+  const pendingByCustomer = useMemo(() => {
+    const map = new Map();
+    for (const row of rows) {
+      const key = String(row.customerName ?? '').trim() || '—';
+      map.set(key, (map.get(key) || 0) + (Number(row.outstandingAmount) || 0));
+    }
+    return map;
+  }, [rows]);
 
   return (
     <div className="space-y-3">
+      {rows.length > 0 ? (
+        <div className="rounded-2xl bg-white px-3.5 py-3 ring-1 ring-rose-100 sm:max-w-sm">
+          <p className="text-[10px] font-semibold uppercase tracking-wide text-rose-700">
+            Total overdue amount
+          </p>
+          <p className="mt-0.5 text-lg font-bold tabular-nums tracking-tight text-rose-800">
+            {formatLkrExact(totals.pending)}
+          </p>
+          <p className="mt-0.5 text-xs text-rose-700/80">
+            {rows.length} bill{rows.length === 1 ? '' : 's'}
+          </p>
+        </div>
+      ) : null}
       <div className={mobileCardList}>
         {rows.length === 0 ? (
           <p className="rounded-2xl bg-white px-4 py-8 text-center text-sm text-slate-500 ring-1 ring-slate-100">
             {totalLoadedCount === 0 ? 'No overdue bills.' : 'No rows match your search.'}
           </p>
         ) : (
-          pagedRows.map((row) => (
+          pagedRows.map((row) => {
+            const customerKey = String(row.customerName ?? '').trim() || '—';
+            return (
             <MobileRowCard
               key={row.id}
               title={row.customerName || '—'}
@@ -507,40 +542,55 @@ export function OverdueBillsTable({ rows, totalLoadedCount, defaultPageSize = 10
               }
               onClick={() => setDetailRow(row)}
               fields={[
+                {
+                  label: 'Invoice #',
+                  value: row.invoiceNumber ? String(row.invoiceNumber) : '—',
+                },
                 { label: 'Bill date', value: row.billDate || '—' },
                 { label: 'Due date', value: row.dueDate || '—' },
                 {
                   label: 'Days from bill',
                   value: overdueDaysFromBillDate(row) ?? '—',
                 },
-                { label: 'Outstanding', value: formatLkrExact(row.outstandingAmount) },
+                { label: 'Bill amount', value: formatLkrExact(row.billTotal) },
+                { label: 'Pending amount from bill', value: formatLkrExact(row.outstandingAmount) },
+                {
+                  label: "Customer's Total Pending",
+                  value: formatLkrExact(pendingByCustomer.get(customerKey) || 0),
+                },
               ]}
             />
-          ))
+            );
+          })
         )}
       </div>
       <div className={`-mx-1 hidden sm:block ${scrollTableWrap}`}>
-        <table className="w-full min-w-[900px] data-table border-separate border-spacing-0 text-left text-sm">
+        <table className="w-full min-w-[1120px] data-table border-separate border-spacing-0 text-left text-sm">
           <thead className={stickyThead}>
             <tr className="text-xs font-semibold uppercase tracking-wide text-slate-400">
               <th className={`pb-3 pl-1 pr-3 ${stickyFirstTh}`}>Customer</th>
+              <th className="pb-3 pr-3">Invoice #</th>
               <th className="pb-3 pr-3">Bill details</th>
               <th className="pb-3 pr-3">Bill date</th>
               <th className="pb-3 pr-3 text-right">Days from bill date</th>
               <th className="pb-3 pr-3">Due date</th>
               <th className="pb-3 pr-3 text-right">Days overdue</th>
-              <th className="pb-3 pr-1 text-right">Outstanding</th>
+              <th className="pb-3 pr-3 text-right">Bill amount</th>
+              <th className="pb-3 pr-3 text-right">Pending amount from bill</th>
+              <th className="pb-3 pr-1 text-right">Customer&apos;s Total Pending</th>
             </tr>
           </thead>
           <tbody className="divide-y divide-slate-50">
             {rows.length === 0 ? (
               <tr>
-                <td colSpan={7} className="py-8 text-center text-sm text-slate-500">
+                <td colSpan={10} className="py-8 text-center text-sm text-slate-500">
                   {totalLoadedCount === 0 ? 'No overdue bills.' : 'No rows match your search.'}
                 </td>
               </tr>
             ) : (
-              pagedRows.map((row) => (
+              pagedRows.map((row) => {
+                const customerKey = String(row.customerName ?? '').trim() || '—';
+                return (
               <tr
                 key={row.id}
                 {...detailRowAttrs(() => setDetailRow(row), 'text-slate-700')}
@@ -549,7 +599,10 @@ export function OverdueBillsTable({ rows, totalLoadedCount, defaultPageSize = 10
                 <td className={`max-w-[140px] py-3.5 pl-1 pr-3 font-semibold text-slate-900 ${stickyFirstTd}`}>
                   <span className="line-clamp-2">{row.customerName}</span>
                 </td>
-                <td className="max-w-[260px] py-3.5 pr-3 text-xs leading-snug text-slate-600 sm:text-sm">
+                <td className="whitespace-nowrap py-3.5 pr-3 font-medium tabular-nums text-slate-800">
+                  {row.invoiceNumber ? String(row.invoiceNumber) : '—'}
+                </td>
+                <td className="max-w-[220px] py-3.5 pr-3 text-xs leading-snug text-slate-600 sm:text-sm">
                   <span className="line-clamp-3">{row.details}</span>
                 </td>
                 <td className="whitespace-nowrap py-3.5 pr-3 tabular-nums text-slate-600">{row.billDate}</td>
@@ -562,13 +615,38 @@ export function OverdueBillsTable({ rows, totalLoadedCount, defaultPageSize = 10
                     {row.daysOverdue}
                   </span>
                 </td>
-                <td className="py-3.5 pr-1 text-right font-semibold tabular-nums text-slate-900">
+                <td className="py-3.5 pr-3 text-right tabular-nums text-slate-600">
+                  {formatLkrExact(row.billTotal)}
+                </td>
+                <td className="py-3.5 pr-3 text-right font-semibold tabular-nums text-slate-900">
                   {formatLkrExact(row.outstandingAmount)}
                 </td>
+                <td className="py-3.5 pr-1 text-right font-semibold tabular-nums text-slate-800">
+                  {formatLkrExact(pendingByCustomer.get(customerKey) || 0)}
+                </td>
               </tr>
-            ))
+                );
+              })
             )}
           </tbody>
+          {rows.length > 0 ? (
+            <tfoot>
+              <tr className="border-t border-slate-200 bg-slate-50/80 text-sm font-semibold text-slate-800">
+                <td className={`py-3 pl-1 pr-3 ${stickyFirstTd}`} colSpan={7}>
+                  Total overdue amount ({rows.length} bill{rows.length === 1 ? '' : 's'})
+                </td>
+                <td className="py-3 pr-3 text-right tabular-nums text-slate-600">
+                  {formatLkrExact(totals.billTotal)}
+                </td>
+                <td className="py-3 pr-3 text-right tabular-nums text-rose-800">
+                  {formatLkrExact(totals.pending)}
+                </td>
+                <td className="py-3 pr-1 text-right tabular-nums text-rose-800">
+                  {formatLkrExact(totals.pending)}
+                </td>
+              </tr>
+            </tfoot>
+          ) : null}
         </table>
       </div>
       {totalLoadedCount > 0 ? (
