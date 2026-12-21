@@ -98,6 +98,7 @@ export function collectPoOutgoingCheques(purchaseOrders) {
           .map((item) => item.product)
           .filter(Boolean)
           .join(', ') || '—',
+        distributorId: String(po.distributorId ?? '').trim(),
         distributorName: String(po.distributorName ?? '').trim() || '—',
         sortAt: po.createdAt || `${chequeDate}T12:00:00`,
       });
@@ -117,6 +118,7 @@ export function buildPendingPoOutgoingRows(purchaseOrders, bankAccounts, asOf = 
       poId: c.poId,
       poNumber: c.poNumber || '',
       product: c.product,
+      distributorId: c.distributorId || '',
       distributorName: c.distributorName,
       paymentType: c.paymentType || 'cheque',
       chequeNumber: c.chequeNumber || (c.paymentType === 'bank_transfer' ? 'Bank transfer' : '—'),

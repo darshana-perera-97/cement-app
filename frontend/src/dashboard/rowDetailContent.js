@@ -108,6 +108,11 @@ export function getRowDetailMeta(variant, row) {
         title: 'Supplier details',
         subtitle: [row.contact, row.email].filter(Boolean).join(' · ') || row.name || null,
       };
+    case 'company':
+      return {
+        title: 'Company details',
+        subtitle: [row.contact, row.email].filter(Boolean).join(' · ') || row.name || null,
+      };
     case 'lorry':
       return {
         title: 'Lorry details',
@@ -230,6 +235,8 @@ export function RowDetailContent({ variant, row, onPoChequeAction = null }) {
       return <UserDetailContent row={row} />;
     case 'distributor':
       return <DistributorDetailContent row={row} />;
+    case 'company':
+      return <CompanyDetailContent row={row} />;
     case 'lorry':
       return <LorryDetailContent row={row} />;
     case 'transaction':
@@ -307,6 +314,26 @@ function DistributorDetailContent({ row }) {
       </SummaryGrid>
       <ChipList label="Locations" items={locations} />
       <ChipList label="Products" items={products} />
+    </>
+  );
+}
+
+function CompanyDetailContent({ row }) {
+  const supplierNames = Array.isArray(row.supplierNames)
+    ? row.supplierNames
+    : Array.isArray(row.suppliers)
+      ? row.suppliers.map((s) => s?.name)
+      : [];
+
+  return (
+    <>
+      <SummaryGrid>
+        <SummaryField label="Name" value={displayText(row.name)} className="col-span-2" />
+        <SummaryField label="Contact number" value={displayText(row.contact)} />
+        <SummaryField label="Email" value={displayText(row.email)} valueClassName="break-all" />
+        <SummaryField label="Address" value={displayText(row.address)} className="col-span-2" />
+      </SummaryGrid>
+      <ChipList label="Suppliers" items={supplierNames.filter(Boolean)} />
     </>
   );
 }
@@ -1612,6 +1639,7 @@ function PendingBillDetailContent({ row }) {
           value={daysFromBillDate ?? '—'}
           valueClassName="tabular-nums"
         />
+        <SummaryField label="Bill amount" value={formatMoney(row.billTotal)} />
         <SummaryField
           label="Pending amount from bill"
           value={formatMoney(row.outstandingAmount)}

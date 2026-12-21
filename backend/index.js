@@ -116,6 +116,16 @@ const {
   normalizeLorry,
   findDuplicate: findDuplicateLorry,
 } = require('./models/lorriesStore');
+const {
+  readCompanies,
+  writeCompanies,
+  normalizeName: normalizeCompanyName,
+  normalizeSupplierIds,
+  normalizeCompany,
+  findDuplicate: findDuplicateCompany,
+  reassignSuppliers,
+  withSupplierSummaries,
+} = require('./models/companiesStore');
 const { readMapShops, writeMapShops, normalizeMapShop, coordKey } = require('./models/mapShopsStore');
 const {
   isInSriLanka: isFieldLocationInSriLanka,
@@ -1487,6 +1497,123 @@ app.patch('/api/distributors/:id', async (req, res) => {
   }
 });
 
+async function knownDistributorIds() {
+  const distributors = await readDistributors();
+  return {
+    distributors: distributors.map((d) => withNormalizedLists(d)),
+    ids: new Set(distributors.map((d) => String(d.id ?? '').trim()).filter(Boolean)),
+  };
+}
+
+app.get('/api/companies', async (req, res) => {
+  try {
+    const { distributors, ids } = await knownDistributorIds();
+    const rows = await readCompanies(ids);
+    const sorted = [...rows]
+      .map((row) => withSupplierSummaries(row, distributors))
+      .sort((a, b) =>
+        String(a.name || '').localeCompare(String(b.name || ''), undefined, {
+          sensitivity: 'base',
+        }),
+      );
+    res.json(sorted);
+  } catch (e) {
+    console.error(e);
+    res.status(500).json({ error: 'Failed to read companies' });
+  }
+});
+
+app.post('/api/companies', async (req, res) => {
+  try {
+    const body = req.body || {};
+    const name = normalizeCompanyName(body.name);
+    const contact = String(body.contact ?? '').trim();
+    const email = String(body.email ?? '').trim();
+    const address = String(body.address ?? '').trim();
+    if (!name) {
+      return res.status(400).json({ error: 'name is required' });
+    }
+
+    const { distributors, ids } = await knownDistributorIds();
+    const companies = await readCompanies(ids);
+    if (findDuplicateCompany(companies, name)) {
+      return res.status(400).json({ error: 'A company with this name already exists' });
+    }
+
+    const supplierIds = normalizeSupplierIds(body.supplierIds, ids);
+    const row = normalizeCompany(
+      {
+        id: `co-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`,
+        name,
+        contact,
+        email,
+        address,
+        supplierIds,
+        createdAt: new Date().toISOString(),
+      },
+      ids,
+    );
+
+    const next = reassignSuppliers([...companies, row], row.id, supplierIds);
+    await writeCompanies(next);
+    res.status(201).json(withSupplierSummaries(row, distributors));
+  } catch (e) {
+    console.error(e);
+    res.status(500).json({ error: 'Failed to save company' });
+  }
+});
+
+app.patch('/api/companies/:id', async (req, res) => {
+  try {
+    const id = String(req.params.id ?? '').trim();
+    const body = req.body || {};
+    const { distributors, ids } = await knownDistributorIds();
+    const companies = await readCompanies(ids);
+    const idx = companies.findIndex((c) => c.id === id);
+    if (idx < 0) {
+      return res.status(404).json({ error: 'Company not found' });
+    }
+
+    const hasName = body.name !== undefined;
+    const hasContact = body.contact !== undefined;
+    const hasEmail = body.email !== undefined;
+    const hasAddress = body.address !== undefined;
+    const hasSupplierIds = body.supplierIds !== undefined;
+    if (!hasName && !hasContact && !hasEmail && !hasAddress && !hasSupplierIds) {
+      return res.status(400).json({ error: 'No fields to update' });
+    }
+
+    const current = companies[idx];
+    const next = { ...current };
+
+    if (hasName) {
+      const name = normalizeCompanyName(body.name);
+      if (!name) return res.status(400).json({ error: 'name cannot be empty' });
+      if (findDuplicateCompany(companies, name, id)) {
+        return res.status(400).json({ error: 'A company with this name already exists' });
+      }
+      next.name = name;
+    }
+    if (hasContact) next.contact = String(body.contact ?? '').trim();
+    if (hasEmail) next.email = String(body.email ?? '').trim();
+    if (hasAddress) next.address = String(body.address ?? '').trim();
+    if (hasSupplierIds) next.supplierIds = normalizeSupplierIds(body.supplierIds, ids);
+
+    next.updatedAt = new Date().toISOString();
+    const normalized = normalizeCompany(next, ids);
+    companies[idx] = normalized;
+    const saved = hasSupplierIds
+      ? reassignSuppliers(companies, id, normalized.supplierIds)
+      : companies;
+    await writeCompanies(saved);
+    const result = saved.find((c) => c.id === id) || normalized;
+    res.json(withSupplierSummaries(result, distributors));
+  } catch (e) {
+    console.error(e);
+    res.status(500).json({ error: 'Failed to update company' });
+  }
+});
+
 /** Bag products from Shop → Products catalog (falls back to supplier lists if empty). */
 app.get('/api/bag-products', async (req, res) => {
   try {
@@ -2801,10 +2928,14 @@ app.get('/api/bank-guarantees', async (req, res) => {
     const to = String(req.query.to ?? '').trim().slice(0, 10);
     const guaranteeType = String(req.query.guaranteeType ?? '').trim();
     const distributorId = String(req.query.distributorId ?? '').trim();
+    const companyId = String(req.query.companyId ?? '').trim();
 
     let rows = await readBankGuarantees();
     if (guaranteeType) {
       rows = rows.filter((r) => r.guaranteeType === guaranteeType);
+    }
+    if (companyId) {
+      rows = rows.filter((r) => r.companyId === companyId);
     }
     if (distributorId) {
       rows = rows.filter((r) => r.distributorId === distributorId);
@@ -2833,10 +2964,11 @@ app.post('/api/bank-guarantees', async (req, res) => {
     const body = req.body || {};
     const shop = await readShopData();
     const bankAccountById = new Map((shop.bankAccounts || []).map((a) => [a.id, a]));
-    const distributors = await readDistributors();
-    const distributorById = new Map(distributors.map((d) => [d.id, d]));
+    const { ids } = await knownDistributorIds();
+    const companies = await readCompanies(ids);
+    const companyById = new Map(companies.map((c) => [c.id, c]));
 
-    const validated = validateBankGuaranteeCreateBody(body, { bankAccountById, distributorById });
+    const validated = validateBankGuaranteeCreateBody(body, { bankAccountById, companyById });
     if (validated.error) {
       return res.status(400).json({ error: validated.error });
     }

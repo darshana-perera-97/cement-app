@@ -53,6 +53,10 @@ function normalizeEntry(row) {
       accountType: String(row.bankAccount.accountType ?? '').trim(),
     };
   }
+  const companyId = String(row.companyId ?? '').trim();
+  if (companyId) entry.companyId = companyId;
+  const companyName = String(row.companyName ?? '').trim();
+  if (companyName) entry.companyName = companyName;
   const distributorId = String(row.distributorId ?? '').trim();
   if (distributorId) entry.distributorId = distributorId;
   const distributorName = String(row.distributorName ?? '').trim();
@@ -62,19 +66,19 @@ function normalizeEntry(row) {
   return entry;
 }
 
-function validateCreateBody(body, { bankAccountById, distributorById } = {}) {
+function validateCreateBody(body, { bankAccountById, companyById } = {}) {
   const recordedBy = String(body.recordedBy ?? '').trim();
   if (!recordedBy) {
     return { error: 'recordedBy (username) is required' };
   }
 
-  const distributorId = String(body.distributorId ?? '').trim();
-  if (!distributorId) {
-    return { error: 'Select a distributor' };
+  const companyId = String(body.companyId ?? '').trim();
+  if (!companyId) {
+    return { error: 'Select a company' };
   }
-  const distributor = distributorById?.get(distributorId);
-  if (!distributor) {
-    return { error: 'Selected distributor was not found' };
+  const company = companyById?.get(companyId);
+  if (!company) {
+    return { error: 'Selected company was not found' };
   }
 
   const amount = toNonNegMoney(body.amount);
@@ -97,8 +101,8 @@ function validateCreateBody(body, { bankAccountById, distributorById } = {}) {
     guaranteeType,
     description,
     recordedBy,
-    distributorId,
-    distributorName: String(distributor.name ?? '').trim() || distributorId,
+    companyId,
+    companyName: String(company.name ?? '').trim() || companyId,
   };
 
   const guaranteeTypeOther = String(body.guaranteeTypeOther ?? '').trim();

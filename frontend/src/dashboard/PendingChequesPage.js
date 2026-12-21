@@ -6,6 +6,8 @@ import ChequeCalendarSection from './ChequeCalendarSection';
 import { buildChequeCalendarItems } from './chequeCalendar';
 import { buildChequeTableRows, depositQueueRowKey } from './paymentCheques';
 import { buildPendingPoOutgoingRows } from './poChequeDisplay';
+import { downloadPendingPoChequesPdf } from './pendingPoChequesPdf';
+import { DEFAULT_SHOP_NAME } from '../shopConfig';
 import {
   LoadingSpinner,
   TableFiltersBar,
@@ -169,20 +171,45 @@ function IncomingChequeSection({ rows, search }) {
   );
 }
 
-function OutgoingPoChequeSection({ rows, search, canAct, onChequeAction }) {
+function companyMatches(row, companyId, companies) {
+  if (!companyId) return true;
+  if (String(row.distributorId ?? '').trim() === companyId) return true;
+  const company = companies.find((c) => c.id === companyId);
+  const companyName = String(company?.name ?? '').trim();
+  if (!companyName) return false;
+  return String(row.distributorName ?? '').trim() === companyName;
+}
+
+function OutgoingPoChequeSection({
+  rows,
+  search,
+  canAct,
+  onChequeAction,
+  companies,
+  companyFilter,
+  onCompanyFilterChange,
+  selectedCompanyName,
+  shopName,
+}) {
+  const companyRows = useMemo(() => {
+    if (!companyFilter) return rows;
+    return rows.filter((row) => companyMatches(row, companyFilter, companies));
+  }, [rows, companyFilter, companies]);
+
   const filteredRows = useMemo(
     () =>
-      rows.filter((row) =>
+      companyRows.filter((row) =>
         rowMatchesQuery(search, [
           row.product,
           row.distributorName,
+          row.poNumber,
           row.chequeNumber,
           row.bankLabel,
           row.chequeDate,
           row.amount,
         ]),
       ),
-    [rows, search],
+    [companyRows, search],
   );
 
   const totalAmount = useMemo(
@@ -190,14 +217,65 @@ function OutgoingPoChequeSection({ rows, search, canAct, onChequeAction }) {
     [filteredRows],
   );
 
+  const handleDownloadPdf = () => {
+    try {
+      downloadPendingPoChequesPdf({
+        rows: filteredRows,
+        shopName: shopName || DEFAULT_SHOP_NAME,
+        filters: {
+          company: selectedCompanyName,
+          search,
+        },
+      });
+    } catch {
+      window.alert('Could not build the purchase cheques PDF.');
+    }
+  };
+
   return (
     <section className="space-y-4">
-      <div>
-        <h2 className="text-base font-bold text-slate-900">Cheques issued for purchases</h2>
-        <p className="mt-0.5 text-sm text-slate-500">
-          Purchase order cheques before their converting date — money going out when they clear.
-        </p>
+      <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
+        <div>
+          <h2 className="text-base font-bold text-slate-900">Cheques issued for purchases</h2>
+          <p className="mt-0.5 text-sm text-slate-500">
+            Purchase order cheques before their converting date — money going out when they clear.
+          </p>
+        </div>
+        <button
+          type="button"
+          onClick={handleDownloadPdf}
+          disabled={filteredRows.length === 0}
+          className="inline-flex w-full items-center justify-center rounded-xl bg-indigo-600 px-4 py-2.5 text-sm font-semibold text-white shadow-sm transition hover:bg-indigo-700 disabled:cursor-not-allowed disabled:opacity-50 sm:w-auto"
+        >
+          Download PDF
+        </button>
       </div>
+
+      <TableFiltersBar
+        hint={
+          companyRows.length > 0
+            ? `Showing ${filteredRows.length} of ${companyRows.length} cheque${
+                companyRows.length === 1 ? '' : 's'
+              }${selectedCompanyName ? ` · ${selectedCompanyName}` : ''}`
+            : null
+        }
+      >
+        <label className={filterLabel}>
+          Company
+          <select
+            value={companyFilter}
+            onChange={(e) => onCompanyFilterChange(e.target.value)}
+            className={filterControl}
+          >
+            <option value="">All companies</option>
+            {companies.map((company) => (
+              <option key={company.id} value={company.id}>
+                {company.name}
+              </option>
+            ))}
+          </select>
+        </label>
+      </TableFiltersBar>
 
       <SectionSummary
         label="Pending outgoing total"
@@ -210,7 +288,11 @@ function OutgoingPoChequeSection({ rows, search, canAct, onChequeAction }) {
       <div className={mobileCardList}>
         {filteredRows.length === 0 ? (
           <p className="rounded-2xl bg-white px-4 py-8 text-center text-sm text-slate-500 ring-1 ring-slate-100">
-            {rows.length === 0 ? 'No pending PO cheques.' : 'No matches.'}
+            {rows.length === 0
+              ? 'No pending PO cheques.'
+              : companyRows.length === 0
+                ? 'No cheques match this company.'
+                : 'No matches.'}
           </p>
         ) : (
           filteredRows.map((row) => (
@@ -255,7 +337,11 @@ function OutgoingPoChequeSection({ rows, search, canAct, onChequeAction }) {
             {filteredRows.length === 0 ? (
               <tr>
                 <td colSpan={canAct ? 6 : 5} className="px-3 py-10 text-center text-sm text-slate-500">
-                  {rows.length === 0 ? 'No pending PO cheques.' : 'No matches.'}
+                  {rows.length === 0
+                    ? 'No pending PO cheques.'
+                    : companyRows.length === 0
+                      ? 'No cheques match this company.'
+                      : 'No matches.'}
                 </td>
               </tr>
             ) : (
@@ -310,6 +396,9 @@ export default function PendingChequesPage() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState(null);
   const [search, setSearch] = useState('');
+  const [companyFilter, setCompanyFilter] = useState('');
+  const [companies, setCompanies] = useState([]);
+  const [shopName, setShopName] = useState('');
   const [bankAccounts, setBankAccounts] = useState([]);
   const [chequeAction, setChequeAction] = useState(null);
   const canAct = isManagerOrAdmin();
@@ -327,19 +416,31 @@ export default function PendingChequesPage() {
       if (collectorView) {
         setOutgoingRows([]);
         setCalendarItems([]);
+        setCompanies([]);
+        setShopName('');
         return;
       }
 
-      const [poRes, shopRes, companyRes, ownerRes] = await Promise.all([
+      const [poRes, shopRes, companyRes, ownerRes, distRes] = await Promise.all([
         authFetch(`${apiRoot}/api/purchase-orders`),
         authFetch(`${apiRoot}/api/shop`),
         authFetch(`${apiRoot}/api/cash-book-entries?category=company_cheque`),
         authFetch(`${apiRoot}/api/cash-book-entries?category=owner_share`),
+        authFetch(`${apiRoot}/api/distributors`),
       ]);
       const purchaseOrders = poRes.ok ? await poRes.json() : [];
       const shopData = shopRes.ok ? await shopRes.json() : {};
       const accounts = Array.isArray(shopData.bankAccounts) ? shopData.bankAccounts : [];
       setBankAccounts(accounts);
+      setShopName(String(shopData.shopName ?? '').trim());
+      const distributorList = distRes.ok ? await distRes.json() : [];
+      const nextCompanies = (Array.isArray(distributorList) ? distributorList : [])
+        .map((d) => ({
+          id: String(d?.id ?? '').trim(),
+          name: String(d?.name ?? '').trim(),
+        }))
+        .filter((d) => d.id && d.name);
+      setCompanies(nextCompanies);
       const poList = Array.isArray(purchaseOrders) ? purchaseOrders : [];
       setOutgoingRows(buildPendingPoOutgoingRows(poList, accounts));
 
@@ -359,6 +460,8 @@ export default function PendingChequesPage() {
       setIncomingRows([]);
       setOutgoingRows([]);
       setCalendarItems([]);
+      setCompanies([]);
+      setShopName('');
     } finally {
       setLoading(false);
     }
@@ -367,6 +470,18 @@ export default function PendingChequesPage() {
   useEffect(() => {
     load();
   }, [load]);
+
+  const companyOutgoingRows = useMemo(() => {
+    if (collectorView || !companyFilter) return outgoingRows;
+    return outgoingRows.filter((row) => companyMatches(row, companyFilter, companies));
+  }, [collectorView, outgoingRows, companyFilter, companies]);
+
+  const filteredCalendarItems = useMemo(() => {
+    if (collectorView || !companyFilter) return calendarItems;
+    return calendarItems.filter(
+      (item) => item.kind !== 'outgoing' || companyMatches(item, companyFilter, companies),
+    );
+  }, [collectorView, calendarItems, companyFilter, companies]);
 
   const totalCount = collectorView ? incomingRows.length : incomingRows.length + outgoingRows.length;
   const filteredIncomingCount = useMemo(() => {
@@ -383,19 +498,21 @@ export default function PendingChequesPage() {
   }, [incomingRows, search]);
   const filteredOutgoingCount = useMemo(() => {
     if (collectorView) return 0;
-    if (!search.trim()) return outgoingRows.length;
-    return outgoingRows.filter((row) =>
+    if (!search.trim()) return companyOutgoingRows.length;
+    return companyOutgoingRows.filter((row) =>
       rowMatchesQuery(search, [
         row.product,
         row.distributorName,
+        row.poNumber,
         row.chequeNumber,
         row.bankLabel,
         row.chequeDate,
         row.amount,
       ]),
     ).length;
-  }, [collectorView, outgoingRows, search]);
+  }, [collectorView, companyOutgoingRows, search]);
   const filteredTotalCount = collectorView ? filteredIncomingCount : filteredIncomingCount + filteredOutgoingCount;
+  const selectedCompanyName = companies.find((c) => c.id === companyFilter)?.name || '';
 
   return (
     <div className="space-y-6">
@@ -417,18 +534,35 @@ export default function PendingChequesPage() {
         </div>
       ) : (
         <div className="space-y-10">
-          {!collectorView ? <ChequeCalendarSection items={calendarItems} /> : null}
-
           <div className="space-y-6">
             <TableFiltersBar
               hint={
                 totalCount > 0
                   ? collectorView
                     ? `${filteredTotalCount} pending cheque${filteredTotalCount === 1 ? '' : 's'} awaiting deposit`
-                    : `${filteredTotalCount} pending cheque${filteredTotalCount === 1 ? '' : 's'} · ${filteredIncomingCount} to deposit · ${filteredOutgoingCount} PO`
+                    : `${filteredTotalCount} pending cheque${filteredTotalCount === 1 ? '' : 's'} · ${filteredIncomingCount} to deposit · ${filteredOutgoingCount} PO${
+                        selectedCompanyName ? ` · ${selectedCompanyName}` : ''
+                      }`
                   : null
               }
             >
+              {!collectorView ? (
+                <label className={filterLabel}>
+                  Company
+                  <select
+                    value={companyFilter}
+                    onChange={(e) => setCompanyFilter(e.target.value)}
+                    className={filterControl}
+                  >
+                    <option value="">All companies</option>
+                    {companies.map((company) => (
+                      <option key={company.id} value={company.id}>
+                        {company.name}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+              ) : null}
               <label className={filterLabel}>
                 Search
                 <input
@@ -436,12 +570,14 @@ export default function PendingChequesPage() {
                   value={search}
                   onChange={(e) => setSearch(e.target.value)}
                   placeholder={
-                    collectorView ? 'Customer, bill #, cheque #…' : 'Customer, product, cheque #, bank…'
+                    collectorView ? 'Customer, bill #, cheque #…' : 'Customer, product, company, cheque #, bank…'
                   }
                   className={filterControl}
                 />
               </label>
             </TableFiltersBar>
+
+            {!collectorView ? <ChequeCalendarSection items={filteredCalendarItems} /> : null}
 
             <IncomingChequeSection rows={incomingRows} search={search} />
             {!collectorView ? (
@@ -449,6 +585,11 @@ export default function PendingChequesPage() {
                 rows={outgoingRows}
                 search={search}
                 canAct={canAct}
+                companies={companies}
+                companyFilter={companyFilter}
+                onCompanyFilterChange={setCompanyFilter}
+                selectedCompanyName={selectedCompanyName}
+                shopName={shopName}
                 onChequeAction={(row) =>
                   setChequeAction({
                     poId: row.poId,

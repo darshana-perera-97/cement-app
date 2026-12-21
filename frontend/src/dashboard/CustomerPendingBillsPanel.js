@@ -314,7 +314,14 @@ export default function CustomerPendingBillsPanel({
                       label: 'Invoice #',
                       value: row.invoiceNumber ? String(row.invoiceNumber) : '—',
                     },
+                    { label: 'Bill date', value: formatDisplayDate(row.billDate) },
                     { label: 'Due date', value: formatDisplayDate(row.dueDate) },
+                    {
+                      label: 'Days from bill',
+                      value: row.daysFromBillDate != null ? row.daysFromBillDate : '—',
+                    },
+                    { label: 'Days overdue', value: row.daysOverdue ?? 0 },
+                    { label: 'Bill amount', value: money(row.billTotal) },
                     { label: 'Pending amount from bill', value: money(row.outstandingAmount) },
                     { label: "Customer's Total Pending", value: money(remainingTotal) },
                   ]}
@@ -338,15 +345,17 @@ export default function CustomerPendingBillsPanel({
                   : 'No bills within payment terms.'}
             </p>
           ) : (
-            <table className="w-full min-w-[860px] data-table border-separate border-spacing-0 text-left text-sm">
+            <table className="w-full min-w-[1120px] data-table border-separate border-spacing-0 text-left text-sm">
               <thead className={stickyThead}>
                 <tr className="text-xs font-semibold uppercase tracking-wide text-slate-500">
-                  <th className={`px-4 py-3 ${stickyFirstTh}`}>Bill date</th>
-                  <th className="px-3 py-3">Invoice #</th>
-                  <th className="px-3 py-3">Details</th>
+                  <th className={`px-4 py-3 ${stickyFirstTh}`}>Invoice #</th>
+                  <th className="px-3 py-3">Bill details</th>
+                  <th className="px-3 py-3">Bill date</th>
+                  <th className="px-3 py-3 text-right">Days from bill date</th>
                   <th className="px-3 py-3">Due date</th>
+                  <th className="px-3 py-3 text-right">Days overdue</th>
+                  <th className="px-3 py-3 text-right">Bill amount</th>
                   <th className="px-3 py-3 text-right">Pending amount from bill</th>
-                  <th className="px-3 py-3">Status</th>
                   <th className="px-3 py-3 text-right">Customer&apos;s Total Pending</th>
                 </tr>
               </thead>
@@ -364,15 +373,13 @@ export default function CustomerPendingBillsPanel({
                       )}
                     >
                       <td
-                        className={`whitespace-nowrap px-4 py-2.5 font-medium ${
+                        className={`whitespace-nowrap px-4 py-2.5 font-medium tabular-nums ${
                           overdue
                             ? 'sticky left-0 z-[11] bg-rose-50/40 shadow-[2px_0_4px_-2px_rgba(15,23,42,0.06)] group-hover:bg-rose-50/70'
                             : stickyFirstTd
                         }`}
                       >
-                        {row.isReturnCheque
-                          ? `Return ${row.invoiceNumber || ''}`.trim()
-                          : formatDisplayDate(row.billDate)}
+                        {row.invoiceNumber ? String(row.invoiceNumber) : '—'}
                         {row.isReturnCheque ? (
                           <span className="ml-2 rounded-md bg-rose-100 px-1.5 py-0.5 text-[10px] font-bold uppercase tracking-wide text-rose-900">
                             Return
@@ -383,32 +390,33 @@ export default function CustomerPendingBillsPanel({
                             Opening
                           </span>
                         ) : null}
-                        <span className="mt-0.5 block text-xs font-normal text-slate-500">
-                          {row.daysFromBillDate != null ? `${row.daysFromBillDate}d from bill` : '—'}
-                        </span>
-                      </td>
-                      <td className="whitespace-nowrap px-3 py-2.5 font-medium tabular-nums text-slate-800">
-                        {row.invoiceNumber ? String(row.invoiceNumber) : '—'}
                       </td>
                       <td className="max-w-[240px] px-3 py-2.5 text-xs leading-snug text-slate-600 sm:text-sm">
                         <span className="line-clamp-3">{row.details || '—'}</span>
                       </td>
+                      <td className="whitespace-nowrap px-3 py-2.5 font-medium tabular-nums text-slate-700">
+                        {formatDisplayDate(row.billDate)}
+                      </td>
+                      <td className="whitespace-nowrap px-3 py-2.5 text-right tabular-nums text-slate-700">
+                        {row.daysFromBillDate != null ? row.daysFromBillDate : '—'}
+                      </td>
                       <td className="whitespace-nowrap px-3 py-2.5 tabular-nums text-slate-700">
                         {formatDisplayDate(row.dueDate)}
                       </td>
+                      <td className="whitespace-nowrap px-3 py-2.5 text-right">
+                        <span
+                          className={`inline-flex min-w-[2rem] justify-end font-semibold tabular-nums ${
+                            overdue ? 'text-rose-600' : 'text-slate-500'
+                          }`}
+                        >
+                          {row.daysOverdue ?? 0}
+                        </span>
+                      </td>
+                      <td className="whitespace-nowrap px-3 py-2.5 text-right tabular-nums text-slate-600">
+                        {money(row.billTotal)}
+                      </td>
                       <td className="whitespace-nowrap px-3 py-2.5 text-right font-semibold tabular-nums text-slate-900">
                         {money(row.outstandingAmount)}
-                      </td>
-                      <td className="px-3 py-2.5">
-                        {overdue ? (
-                          <span className="inline-flex rounded-full bg-rose-50 px-2.5 py-0.5 text-xs font-semibold text-rose-800 ring-1 ring-rose-100">
-                            {row.daysOverdue}d overdue
-                          </span>
-                        ) : (
-                          <span className="inline-flex rounded-full bg-amber-50 px-2.5 py-0.5 text-xs font-semibold text-amber-900 ring-1 ring-amber-100">
-                            {row.daysLeftUntilDue}d left
-                          </span>
-                        )}
                       </td>
                       <td className="whitespace-nowrap px-3 py-2.5 text-right font-semibold tabular-nums text-slate-800">
                         {money(remainingTotal)}
@@ -419,17 +427,18 @@ export default function CustomerPendingBillsPanel({
               </tbody>
               <tfoot>
                 <tr className="border-t border-slate-200 bg-slate-50/80 text-sm font-semibold text-slate-800">
-                  <td className={`px-4 py-2.5 ${stickyFirstTd}`} colSpan={4}>
+                  <td className={`px-4 py-2.5 ${stickyFirstTd}`} colSpan={6}>
                     {tab === 'remaining'
                       ? 'Total pending amount'
                       : tab === 'overdue'
                         ? 'Total overdue amount'
                         : 'Total within terms'}
+                    {` (${rows.length} bill${rows.length === 1 ? '' : 's'})`}
+                  </td>
+                  <td className="whitespace-nowrap px-3 py-2.5 text-right tabular-nums text-slate-600">
+                    {money(rows.reduce((s, r) => s + (Number(r.billTotal) || 0), 0))}
                   </td>
                   <td className="whitespace-nowrap px-3 py-2.5 text-right tabular-nums">{money(visibleTotal)}</td>
-                  <td className="px-3 py-2.5 text-xs font-medium text-slate-500">
-                    {rows.length} bill{rows.length === 1 ? '' : 's'}
-                  </td>
                   <td className="whitespace-nowrap px-3 py-2.5 text-right tabular-nums">
                     {money(remainingTotal)}
                   </td>

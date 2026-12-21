@@ -53,6 +53,7 @@ import {
   collectPurchaseOrderOutgoingCheques,
   computeGuaranteeStatus,
   computeGuaranteeStatusByDistributor,
+  filterPendingOutgoingCheques,
   formatGuaranteeExpiryCompact,
   formatGuaranteeExpiryHint,
   GUARANTEE_RENEWAL_WARN_DAYS,
@@ -138,6 +139,19 @@ function enrichOverdueBillRow(row) {
 function overdueDaysFromBillDate(row) {
   if (row?.daysFromBillDate != null && row.daysFromBillDate !== '') return row.daysFromBillDate;
   return daysFromYmdToToday(row?.billDate);
+}
+
+function pendingDaysLeftUntilDue(row) {
+  if (row?.daysLeftUntilDue != null && row.daysLeftUntilDue !== '') return Number(row.daysLeftUntilDue) || 0;
+  const due = String(row?.dueDate ?? '').slice(0, 10);
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(due)) return 0;
+  const today = todayYmdLocal();
+  if (due <= today) return 0;
+  return daysFromYmdToToday(today, due) ?? 0;
+}
+
+function isPendingRowOverdue(row) {
+  return Number(row?.daysOverdue) > 0;
 }
 
 function BagSalesTooltip({ active, payload, label }) {
@@ -479,7 +493,14 @@ function Card({ title, subtitle, children, className = '', headerExtra = null })
   );
 }
 
-export function OverdueBillsTable({ rows, totalLoadedCount, defaultPageSize = 10, resetKey = '' }) {
+function BillsAgingTable({
+  rows,
+  totalLoadedCount,
+  defaultPageSize = 10,
+  resetKey = '',
+  kind = 'overdue',
+}) {
+  const isPending = kind === 'pending';
   const [detailRow, setDetailRow] = useState(null);
   const pagination = useTablePagination(rows.length, [resetKey, rows.length], defaultPageSize);
   const pagedRows = useMemo(
@@ -507,17 +528,27 @@ export function OverdueBillsTable({ rows, totalLoadedCount, defaultPageSize = 10
     return map;
   }, [rows]);
 
+  const emptyLabel = isPending ? 'No pending bills.' : 'No overdue bills.';
+  const totalLabel = isPending ? 'Total pending amount' : 'Total overdue amount';
+  const summaryRing = isPending ? 'ring-indigo-100' : 'ring-rose-100';
+  const summaryLabel = isPending ? 'text-indigo-700' : 'text-rose-700';
+  const summaryValue = isPending ? 'text-indigo-900' : 'text-rose-800';
+  const summaryCount = isPending ? 'text-indigo-700/80' : 'text-rose-700/80';
+  const footerAmount = isPending ? 'text-indigo-900' : 'text-rose-800';
+  const detailVariant = isPending ? 'pendingBill' : 'overdueBill';
+  const rowNoun = isPending ? 'Pending' : 'Overdue';
+
   return (
     <div className="space-y-3">
       {rows.length > 0 ? (
-        <div className="rounded-2xl bg-white px-3.5 py-3 ring-1 ring-rose-100 sm:max-w-sm">
-          <p className="text-[10px] font-semibold uppercase tracking-wide text-rose-700">
-            Total overdue amount
+        <div className={`rounded-2xl bg-white px-3.5 py-3 ring-1 ${summaryRing} sm:max-w-sm`}>
+          <p className={`text-[10px] font-semibold uppercase tracking-wide ${summaryLabel}`}>
+            {totalLabel}
           </p>
-          <p className="mt-0.5 text-lg font-bold tabular-nums tracking-tight text-rose-800">
+          <p className={`mt-0.5 text-lg font-bold tabular-nums tracking-tight ${summaryValue}`}>
             {formatLkrExact(totals.pending)}
           </p>
-          <p className="mt-0.5 text-xs text-rose-700/80">
+          <p className={`mt-0.5 text-xs ${summaryCount}`}>
             {rows.length} bill{rows.length === 1 ? '' : 's'}
           </p>
         </div>
@@ -525,22 +556,36 @@ export function OverdueBillsTable({ rows, totalLoadedCount, defaultPageSize = 10
       <div className={mobileCardList}>
         {rows.length === 0 ? (
           <p className="rounded-2xl bg-white px-4 py-8 text-center text-sm text-slate-500 ring-1 ring-slate-100">
-            {totalLoadedCount === 0 ? 'No overdue bills.' : 'No rows match your search.'}
+            {totalLoadedCount === 0 ? emptyLabel : 'No rows match your search.'}
           </p>
         ) : (
           pagedRows.map((row) => {
             const customerKey = String(row.customerName ?? '').trim() || '—';
+            const overdue = isPendingRowOverdue(row);
+            const daysLeft = pendingDaysLeftUntilDue(row);
             return (
             <MobileRowCard
               key={row.id}
               title={row.customerName || '—'}
               subtitle={row.details || undefined}
               badge={
-                <span className="inline-flex items-center rounded-lg bg-rose-50 px-2 py-1 text-xs font-semibold tabular-nums text-rose-700 ring-1 ring-rose-100">
-                  {row.daysOverdue ?? '—'}d overdue
-                </span>
+                overdue || !isPending ? (
+                  <span className="inline-flex items-center rounded-lg bg-rose-50 px-2 py-1 text-xs font-semibold tabular-nums text-rose-700 ring-1 ring-rose-100">
+                    {row.daysOverdue ?? '—'}d overdue
+                  </span>
+                ) : (
+                  <span className="inline-flex items-center rounded-lg bg-amber-50 px-2 py-1 text-xs font-semibold tabular-nums text-amber-800 ring-1 ring-amber-100">
+                    {daysLeft}d left
+                  </span>
+                )
               }
-              onClick={() => setDetailRow(row)}
+              onClick={() =>
+                setDetailRow(
+                  isPending
+                    ? { ...row, daysLeftUntilDue: daysLeft, isOverdue: overdue }
+                    : row,
+                )
+              }
               fields={[
                 {
                   label: 'Invoice #',
@@ -551,6 +596,10 @@ export function OverdueBillsTable({ rows, totalLoadedCount, defaultPageSize = 10
                 {
                   label: 'Days from bill',
                   value: overdueDaysFromBillDate(row) ?? '—',
+                },
+                {
+                  label: 'Days overdue',
+                  value: row.daysOverdue ?? 0,
                 },
                 { label: 'Bill amount', value: formatLkrExact(row.billTotal) },
                 { label: 'Pending amount from bill', value: formatLkrExact(row.outstandingAmount) },
@@ -584,17 +633,27 @@ export function OverdueBillsTable({ rows, totalLoadedCount, defaultPageSize = 10
             {rows.length === 0 ? (
               <tr>
                 <td colSpan={10} className="py-8 text-center text-sm text-slate-500">
-                  {totalLoadedCount === 0 ? 'No overdue bills.' : 'No rows match your search.'}
+                  {totalLoadedCount === 0 ? emptyLabel : 'No rows match your search.'}
                 </td>
               </tr>
             ) : (
               pagedRows.map((row) => {
                 const customerKey = String(row.customerName ?? '').trim() || '—';
+                const overdue = isPendingRowOverdue(row);
+                const daysLeft = pendingDaysLeftUntilDue(row);
                 return (
               <tr
                 key={row.id}
-                {...detailRowAttrs(() => setDetailRow(row), 'text-slate-700')}
-                aria-label={`Overdue row ${row.customerName || ''}`}
+                {...detailRowAttrs(
+                  () =>
+                    setDetailRow(
+                      isPending
+                        ? { ...row, daysLeftUntilDue: daysLeft, isOverdue: overdue }
+                        : row,
+                    ),
+                  overdue && isPending ? 'bg-rose-50/40 text-slate-700' : 'text-slate-700',
+                )}
+                aria-label={`${rowNoun} row ${row.customerName || ''}`}
               >
                 <td className={`max-w-[140px] py-3.5 pl-1 pr-3 font-semibold text-slate-900 ${stickyFirstTd}`}>
                   <span className="line-clamp-2">{row.customerName}</span>
@@ -611,8 +670,12 @@ export function OverdueBillsTable({ rows, totalLoadedCount, defaultPageSize = 10
                 </td>
                 <td className="whitespace-nowrap py-3.5 pr-3 tabular-nums text-slate-600">{row.dueDate}</td>
                 <td className="py-3.5 pr-3 text-right">
-                  <span className="inline-flex min-w-[2rem] justify-end font-semibold tabular-nums text-rose-600">
-                    {row.daysOverdue}
+                  <span
+                    className={`inline-flex min-w-[2rem] justify-end font-semibold tabular-nums ${
+                      overdue || !isPending ? 'text-rose-600' : 'text-slate-500'
+                    }`}
+                  >
+                    {row.daysOverdue ?? 0}
                   </span>
                 </td>
                 <td className="py-3.5 pr-3 text-right tabular-nums text-slate-600">
@@ -633,15 +696,15 @@ export function OverdueBillsTable({ rows, totalLoadedCount, defaultPageSize = 10
             <tfoot>
               <tr className="border-t border-slate-200 bg-slate-50/80 text-sm font-semibold text-slate-800">
                 <td className={`py-3 pl-1 pr-3 ${stickyFirstTd}`} colSpan={7}>
-                  Total overdue amount ({rows.length} bill{rows.length === 1 ? '' : 's'})
+                  {totalLabel} ({rows.length} bill{rows.length === 1 ? '' : 's'})
                 </td>
                 <td className="py-3 pr-3 text-right tabular-nums text-slate-600">
                   {formatLkrExact(totals.billTotal)}
                 </td>
-                <td className="py-3 pr-3 text-right tabular-nums text-rose-800">
+                <td className={`py-3 pr-3 text-right tabular-nums ${footerAmount}`}>
                   {formatLkrExact(totals.pending)}
                 </td>
-                <td className="py-3 pr-1 text-right tabular-nums text-rose-800">
+                <td className={`py-3 pr-1 text-right tabular-nums ${footerAmount}`}>
                   {formatLkrExact(totals.pending)}
                 </td>
               </tr>
@@ -660,9 +723,17 @@ export function OverdueBillsTable({ rows, totalLoadedCount, defaultPageSize = 10
           pageSizeOptions={pageSizeOptionsWith(defaultPageSize)}
         />
       ) : null}
-      <RowDetailModal open={!!detailRow} row={detailRow} variant="overdueBill" onClose={() => setDetailRow(null)} />
+      <RowDetailModal open={!!detailRow} row={detailRow} variant={detailVariant} onClose={() => setDetailRow(null)} />
     </div>
   );
+}
+
+export function OverdueBillsTable(props) {
+  return <BillsAgingTable {...props} kind="overdue" />;
+}
+
+export function PendingBillsTable(props) {
+  return <BillsAgingTable {...props} kind="pending" />;
 }
 
 export default function AnalyticsPage() {
@@ -688,6 +759,8 @@ export default function AnalyticsPage() {
   const [promotions, setPromotions] = useState([]);
   const [returnsRows, setReturnsRows] = useState([]);
   const [bankGuarantees, setBankGuarantees] = useState([]);
+  const [guaranteeCompanies, setGuaranteeCompanies] = useState([]);
+  const [guaranteeSuppliers, setGuaranteeSuppliers] = useState([]);
   const [bankBalancePayload, setBankBalancePayload] = useState(null);
   const [purchaseOrders, setPurchaseOrders] = useState([]);
   const [bankGuaranteeErr, setBankGuaranteeErr] = useState(null);
@@ -700,7 +773,7 @@ export default function AnalyticsPage() {
     setBankGuaranteeErr(null);
     (async () => {
       try {
-        const [sumRes, flowRes, bagsRes, xferRes, overdueRes, custRes, billsRes, payRes, chequeRes, cbeRes, bgRes, balRes, poRes, promoRes, retRes] =
+        const [sumRes, flowRes, bagsRes, xferRes, overdueRes, custRes, billsRes, payRes, chequeRes, cbeRes, bgRes, balRes, poRes, promoRes, retRes, companiesRes, suppliersRes] =
           await Promise.all([
             fetch(`${apiRoot}/api/cash-summary`),
             fetch(`${apiRoot}/api/cash-flow?days=7`),
@@ -717,6 +790,8 @@ export default function AnalyticsPage() {
             fetch(`${apiRoot}/api/purchase-orders`),
             fetch(`${apiRoot}/api/promotions`),
             fetch(`${apiRoot}/api/returns`),
+            fetch(`${apiRoot}/api/companies`),
+            fetch(`${apiRoot}/api/distributors`),
           ]);
         if (!cancelled) {
           if (sumRes.ok) setCashSummary(await sumRes.json());
@@ -797,6 +872,20 @@ export default function AnalyticsPage() {
           const poList = poRes.ok ? await poRes.json() : [];
           setPurchaseOrders(Array.isArray(poList) ? poList : []);
 
+          if (companiesRes.ok) {
+            const companyRows = await companiesRes.json();
+            setGuaranteeCompanies(Array.isArray(companyRows) ? companyRows : []);
+          } else {
+            setGuaranteeCompanies([]);
+          }
+
+          if (suppliersRes.ok) {
+            const supplierRows = await suppliersRes.json();
+            setGuaranteeSuppliers(Array.isArray(supplierRows) ? supplierRows : []);
+          } else {
+            setGuaranteeSuppliers([]);
+          }
+
           let balancePayload = null;
           if (balRes.ok) {
             balancePayload = await balRes.json();
@@ -843,6 +932,8 @@ export default function AnalyticsPage() {
           setPayments([]);
           setCashBookEntries([]);
           setBankGuarantees([]);
+          setGuaranteeCompanies([]);
+          setGuaranteeSuppliers([]);
           setBankBalancePayload(null);
           setPurchaseOrders([]);
           setBankGuaranteeErr('Could not load dashboard data');
@@ -951,8 +1042,13 @@ export default function AnalyticsPage() {
 
   const guaranteeOutgoingCheques = useMemo(() => {
     const fromPo = collectPurchaseOrderOutgoingCheques(purchaseOrders);
-    if (fromPo.length > 0) return fromPo;
-    return Array.isArray(bankBalancePayload?.outgoingCheques) ? bankBalancePayload.outgoingCheques : [];
+    const rows =
+      fromPo.length > 0
+        ? fromPo
+        : Array.isArray(bankBalancePayload?.outgoingCheques)
+          ? bankBalancePayload.outgoingCheques
+          : [];
+    return filterPendingOutgoingCheques(rows, todayYmdLocal());
   }, [purchaseOrders, bankBalancePayload]);
 
   const poPendingMetrics = useMemo(() => {
@@ -976,14 +1072,37 @@ export default function AnalyticsPage() {
     });
   }, [bankGuarantees, payments, poPendingMetrics]);
 
+  const guaranteeUsesCompanies = guaranteeCompanies.some((company) => String(company?.id ?? '').trim());
+  const guaranteePartyLabel = guaranteeUsesCompanies ? 'Company' : 'Supplier';
+
   const distributorGuaranteeStatuses = useMemo(() => {
-    return sortDistributorGuaranteeStatuses(
+    const statuses = sortDistributorGuaranteeStatuses(
       computeGuaranteeStatusByDistributor(bankGuarantees, {
         outgoingCheques: guaranteeOutgoingCheques,
         asOfDate: poPendingMetrics.asOf,
+        companies: guaranteeCompanies,
+        suppliers: guaranteeSuppliers,
       }),
     );
-  }, [bankGuarantees, guaranteeOutgoingCheques, poPendingMetrics.asOf]);
+    if (guaranteeUsesCompanies) {
+      const companyIds = new Set(
+        guaranteeCompanies.map((company) => String(company?.id ?? '').trim()).filter(Boolean),
+      );
+      return statuses.filter((row) => companyIds.has(String(row.distributorId ?? '').trim()));
+    }
+    const supplierIds = new Set(
+      guaranteeSuppliers.map((supplier) => String(supplier?.id ?? '').trim()).filter(Boolean),
+    );
+    if (supplierIds.size === 0) return statuses;
+    return statuses.filter((row) => supplierIds.has(String(row.distributorId ?? '').trim()));
+  }, [
+    bankGuarantees,
+    guaranteeOutgoingCheques,
+    poPendingMetrics.asOf,
+    guaranteeCompanies,
+    guaranteeSuppliers,
+    guaranteeUsesCompanies,
+  ]);
 
   const guaranteeTableTotals = useMemo(() => {
     let totalGuarantee = 0;
@@ -1278,7 +1397,11 @@ export default function AnalyticsPage() {
 
         <Card
           title="Bank guarantee status"
-          subtitle="Per distributor — issued PO cheques vs collateral recorded for that distributor"
+          subtitle={
+            guaranteeUsesCompanies
+              ? 'Shop company guarantee total, pending cheques, and remaining amount'
+              : 'Supplier guarantee total, pending cheques, and remaining amount'
+          }
           headerExtra={
             <Link
               to="/dashboard/bank"
@@ -1323,8 +1446,9 @@ export default function AnalyticsPage() {
           ) : distributorGuaranteeStatuses.length === 0 ? (
             <div className="space-y-3">
               <p className="text-sm text-slate-600">
-                No bank guarantees recorded yet. Add guarantees in Cash Book — one per distributor — to track PO
-                cheque exposure against collateral.
+                {guaranteeUsesCompanies
+                  ? 'No Shop companies to show yet. Add a company in Shop, then record a bank guarantee in Cash Book.'
+                  : 'No suppliers to show yet. Add suppliers in Shop, then record a bank guarantee in Cash Book.'}
               </p>
               <div className="overflow-hidden rounded-2xl ring-1 ring-slate-100">
                 <div className="grid grid-cols-2 divide-x divide-slate-100">
@@ -1339,7 +1463,7 @@ export default function AnalyticsPage() {
                     label="PO cheques"
                     value={guaranteeStatus.poPendingOutgoingTotal}
                     valueClassName="text-amber-900"
-                    hint="All distributors combined"
+                    hint="All companies combined"
                     tone="amber"
                   />
                 </div>
@@ -1384,10 +1508,10 @@ export default function AnalyticsPage() {
                       dist.nearestExpiry?.status === 'near' || dist.nearestExpiry?.status === 'expired'
                         ? formatGuaranteeExpiryHint(dist.nearestExpiry)
                         : dist.poPendingCount > 0
-                          ? `${dist.poPendingCount} PO cheque${dist.poPendingCount === 1 ? '' : 's'} issued`
+                          ? `${dist.poPendingCount} pending cheque${dist.poPendingCount === 1 ? '' : 's'}`
                           : dist.nearestExpiry?.status === 'ok'
                             ? `Expires ${formatDisplayDate(dist.nearestExpiry.expireDate)}`
-                            : 'No issued PO cheques'
+                            : 'No pending cheques'
                     }
                     badge={
                       <span className="inline-flex flex-wrap items-center gap-1">
@@ -1408,10 +1532,10 @@ export default function AnalyticsPage() {
                       </span>
                     }
                     fields={[
-                      { label: 'Guarantee', value: formatLkrCompact(dist.totalGuarantee) },
-                      { label: 'PO cheques', value: formatLkrCompact(dist.pendingTotal) },
+                      { label: 'Guarantee total', value: formatLkrCompact(dist.totalGuarantee) },
+                      { label: 'Pending cheques', value: formatLkrCompact(dist.pendingTotal) },
                       {
-                        label: 'Available',
+                        label: 'Remaining',
                         value: (
                           <span className={guaranteeAvailableToneClass(dist.available)}>
                             {formatLkrSigned(dist.available)}
@@ -1438,10 +1562,10 @@ export default function AnalyticsPage() {
                 <table className="w-full min-w-[38rem] data-table border-separate border-spacing-0 text-left text-sm">
                   <thead className={stickyThead}>
                     <tr className="text-[11px] font-semibold uppercase tracking-wide text-slate-500">
-                      <th className={`px-3 py-2 ${stickyFirstTh}`}>Distributor</th>
-                      <th className="whitespace-nowrap px-2 py-2 text-right">Guarantee</th>
-                      <th className="whitespace-nowrap px-2 py-2 text-right">PO cheques</th>
-                      <th className="whitespace-nowrap px-2 py-2 text-right">Available</th>
+                      <th className={`px-3 py-2 ${stickyFirstTh}`}>{guaranteePartyLabel}</th>
+                      <th className="whitespace-nowrap px-2 py-2 text-right">Guarantee total</th>
+                      <th className="whitespace-nowrap px-2 py-2 text-right">Pending cheques</th>
+                      <th className="whitespace-nowrap px-2 py-2 text-right">Remaining</th>
                       <th className="min-w-[6.5rem] whitespace-nowrap px-2 py-2">Used</th>
                       <th className="whitespace-nowrap px-3 py-2">Expiry</th>
                     </tr>
@@ -1473,7 +1597,7 @@ export default function AnalyticsPage() {
                           {dist.poPendingCount > 0 ? (
                             <span
                               className="ml-1 text-[10px] font-medium text-slate-400"
-                              title={`${dist.poPendingCount} issued PO cheque${dist.poPendingCount === 1 ? '' : 's'}`}
+                              title={`${dist.poPendingCount} pending cheque${dist.poPendingCount === 1 ? '' : 's'}`}
                             >
                               {dist.poPendingCount}
                             </span>
@@ -1539,7 +1663,10 @@ export default function AnalyticsPage() {
                   <span className="font-semibold text-slate-700">Incoming cheques (all customers)</span>
                   <span className="mx-1.5 text-slate-300">·</span>
                   <span className="tabular-nums">{formatLkrCompact(guaranteeStatus.incomingPendingTotal)} pending</span>
-                  <span className="hidden text-slate-500 sm:inline"> — not tied to a distributor</span>
+                  <span className="hidden text-slate-500 sm:inline">
+                    {' '}
+                    — not tied to a {guaranteeUsesCompanies ? 'company' : 'supplier'}
+                  </span>
                 </p>
               </div>
             </div>

@@ -14,6 +14,8 @@ import CashBookBankGuaranteeModal from './CashBookBankGuaranteeModal';
 import {
   collectPurchaseOrderOutgoingCheques,
   computeGuaranteeStatusByDistributor,
+  filterPendingOutgoingCheques,
+  guaranteePartyId,
   summarizeGuaranteesByDistributor,
 } from './guaranteeStatus';
 import BankAccountMultiSelect, { formatBankAccountsLabel } from './BankAccountMultiSelect';
@@ -2000,6 +2002,7 @@ function BankGuaranteePanel({ refreshToken, onBooksChanged }) {
   const [purchaseOrders, setPurchaseOrders] = useState([]);
   const [bankAccounts, setBankAccounts] = useState([]);
   const [distributors, setDistributors] = useState([]);
+  const [companies, setCompanies] = useState([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState(null);
   const [dateFrom, setDateFrom] = useState('');
@@ -2015,10 +2018,11 @@ function BankGuaranteePanel({ refreshToken, onBooksChanged }) {
     setLoading(true);
     setError(null);
     try {
-      const [bgRes, shopRes, distRes, poRes] = await Promise.all([
+      const [bgRes, shopRes, distRes, companyRes, poRes] = await Promise.all([
         fetch(`${apiBase}/api/bank-guarantees`),
         fetch(`${apiBase}/api/shop`),
         fetch(`${apiBase}/api/distributors`),
+        fetch(`${apiBase}/api/companies`),
         fetch(`${apiBase}/api/purchase-orders`),
       ]);
       if (!bgRes.ok) throw new Error('Failed to load bank guarantees');
@@ -2037,6 +2041,13 @@ function BankGuaranteePanel({ refreshToken, onBooksChanged }) {
         setDistributors(Array.isArray(distData) ? distData : []);
       } else {
         setDistributors([]);
+      }
+
+      if (companyRes.ok) {
+        const companyData = await companyRes.json();
+        setCompanies(Array.isArray(companyData) ? companyData : []);
+      } else {
+        setCompanies([]);
       }
 
       if (poRes.ok) {
@@ -2065,9 +2076,9 @@ function BankGuaranteePanel({ refreshToken, onBooksChanged }) {
     }
     if (distributorFilter !== 'all') {
       if (distributorFilter === '__unassigned__') {
-        list = list.filter((g) => !String(g.distributorId ?? '').trim());
+        list = list.filter((g) => !guaranteePartyId(g));
       } else {
-        list = list.filter((g) => g.distributorId === distributorFilter);
+        list = list.filter((g) => guaranteePartyId(g) === distributorFilter);
       }
     }
     if (!search.trim()) return list;
@@ -2077,6 +2088,7 @@ function BankGuaranteePanel({ refreshToken, onBooksChanged }) {
         bankGuaranteeTypeLabel(g),
         g.description,
         g.recordedBy,
+        g.companyName,
         g.distributorName,
         g.bankAccount?.nickName,
         g.bankAccount?.bank,
@@ -2092,10 +2104,14 @@ function BankGuaranteePanel({ refreshToken, onBooksChanged }) {
 
   const distributorGuaranteeStatuses = useMemo(() => {
     return computeGuaranteeStatusByDistributor(guarantees, {
-      outgoingCheques: collectPurchaseOrderOutgoingCheques(purchaseOrders),
+      outgoingCheques: filterPendingOutgoingCheques(
+        collectPurchaseOrderOutgoingCheques(purchaseOrders),
+        todayYmdLocal(),
+      ),
       asOfDate: todayYmdLocal(),
+      companies,
     });
-  }, [guarantees, purchaseOrders]);
+  }, [guarantees, purchaseOrders, companies]);
 
   const totalAmount = useMemo(
     () => filteredRows.reduce((s, g) => s + Math.max(0, Number(g.amount) || 0), 0),
@@ -2161,6 +2177,13 @@ function BankGuaranteePanel({ refreshToken, onBooksChanged }) {
   };
 
   const distributorLabelForRow = (g) => {
+    const companyName = String(g.companyName ?? '').trim();
+    if (companyName) return companyName;
+    const companyId = String(g.companyId ?? '').trim();
+    if (companyId) {
+      const company = companies.find((x) => x.id === companyId);
+      return company ? String(company.name ?? '').trim() || companyId : companyId;
+    }
     const name = String(g.distributorName ?? '').trim();
     if (name) return name;
     const id = String(g.distributorId ?? '').trim();
@@ -2194,7 +2217,7 @@ function BankGuaranteePanel({ refreshToken, onBooksChanged }) {
       {!loading && distributorGuaranteeStatuses.length > 0 ? (
         <section className="space-y-3">
           <div>
-            <h2 className="text-sm font-bold text-slate-900">Status by distributor</h2>
+            <h2 className="text-sm font-bold text-slate-900">Status by company</h2>
             <p className="mt-0.5 text-sm text-slate-500">
               Live collateral vs issued PO cheques — same figures as Analytics.
             </p>
@@ -2260,18 +2283,18 @@ function BankGuaranteePanel({ refreshToken, onBooksChanged }) {
         <div>
           <h2 className="text-sm font-bold text-slate-900">Bank guarantees</h2>
           <p className="mt-0.5 text-sm text-slate-500">
-            Collateral held at the bank — grouped by distributor, type, and date.
+            Collateral held at the bank — grouped by company, type, and date.
           </p>
         </div>
         <div className="flex flex-wrap items-end gap-3">
           <label className="block text-sm font-medium text-slate-700">
-            <span className="mb-1 block text-xs font-semibold uppercase tracking-wide text-slate-500">Distributor</span>
+            <span className="mb-1 block text-xs font-semibold uppercase tracking-wide text-slate-500">Company</span>
             <select
               value={distributorFilter}
               onChange={(e) => setDistributorFilter(e.target.value)}
               className="rounded-xl border-0 bg-white px-3 py-2 text-sm ring-1 ring-slate-200 focus:outline-none focus:ring-2 focus:ring-teal-500/35"
             >
-              <option value="all">All distributors</option>
+              <option value="all">All companies</option>
               {distributorSummaries.map((row) => (
                 <option key={row.distributorId ?? '__unassigned__'} value={row.distributorId ?? '__unassigned__'}>
                   {row.distributorName}
@@ -2330,7 +2353,7 @@ function BankGuaranteePanel({ refreshToken, onBooksChanged }) {
             type="search"
             value={search}
             onChange={(e) => setSearch(e.target.value)}
-            placeholder="Distributor, type, notes, account, amount…"
+            placeholder="Company, type, notes, account, amount…"
             className={filterControl}
           />
         </label>
@@ -2367,7 +2390,7 @@ function BankGuaranteePanel({ refreshToken, onBooksChanged }) {
                 subtitle={bankGuaranteeTypeLabel(g)}
                 badge={<GuaranteeTypeBadge guaranteeType={g.guaranteeType} />}
                 fields={[
-                  { label: 'Distributor', value: distributorLabelForRow(g) },
+                  { label: 'Company', value: distributorLabelForRow(g) },
                   { label: 'Amount', value: money(g.amount) },
                   { label: 'Expiry', value: g.expireDate ? formatDisplayDate(g.expireDate) : '—' },
                   { label: 'Bank account', value: bankAccountLabelForRow(g) },
@@ -2393,7 +2416,7 @@ function BankGuaranteePanel({ refreshToken, onBooksChanged }) {
             <thead className={stickyThead}>
               <tr className="text-xs font-semibold uppercase tracking-wide text-slate-500">
                 <th className={`whitespace-nowrap px-4 py-3 ${stickyFirstTh}`}>Date</th>
-                <th className="whitespace-nowrap px-4 py-3">Distributor</th>
+                <th className="whitespace-nowrap px-4 py-3">Company</th>
                 <th className="whitespace-nowrap px-4 py-3">Type</th>
                 <th className="whitespace-nowrap px-4 py-3">Expiry</th>
                 <th className="px-4 py-3">Bank account</th>
@@ -2493,7 +2516,7 @@ function BankGuaranteePanel({ refreshToken, onBooksChanged }) {
           load();
         }}
         bankAccounts={bankAccounts}
-        distributors={distributors}
+        companies={companies}
       />
     </>
   );

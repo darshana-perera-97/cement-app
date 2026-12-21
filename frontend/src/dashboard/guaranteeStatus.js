@@ -62,6 +62,15 @@ export function collectPurchaseOrderOutgoingCheques(purchaseOrders) {
   return rows;
 }
 
+/** PO outgoing payments still pending: converting date after asOf, or no converting date. */
+export function filterPendingOutgoingCheques(rows, asOfDate = '') {
+  const asOf = String(asOfDate ?? '').slice(0, 10) || todayYmdLocal();
+  return (Array.isArray(rows) ? rows : []).filter((row) => {
+    const converting = String(row?.chequeDate ?? '').trim().slice(0, 10);
+    return !converting || converting > asOf;
+  });
+}
+
 function todayYmdLocal() {
   const d = new Date();
   const y = d.getFullYear();
@@ -257,20 +266,71 @@ export function canIssueChequeUnderGuarantee(row, status) {
   return false;
 }
 
-function sumPoIssuedForDistributor(outgoingCheques, distributorId) {
-  const distId = String(distributorId ?? '').trim();
+function supplierCompanyIndex(companies) {
+  const map = new Map();
+  for (const company of Array.isArray(companies) ? companies : []) {
+    const id = String(company?.id ?? '').trim();
+    if (!id) continue;
+    const name = String(company?.name ?? '').trim() || id;
+    for (const supplierId of Array.isArray(company.supplierIds) ? company.supplierIds : []) {
+      const sid = String(supplierId ?? '').trim();
+      if (sid && !map.has(sid)) map.set(sid, { id, name });
+    }
+  }
+  return map;
+}
+
+function guaranteeParty(row) {
+  const companyId = String(row?.companyId ?? '').trim();
+  if (companyId) {
+    return {
+      id: companyId,
+      name: String(row?.companyName ?? '').trim() || companyId,
+    };
+  }
+  const distributorId = String(row?.distributorId ?? '').trim();
+  if (distributorId) {
+    return {
+      id: distributorId,
+      name: String(row?.distributorName ?? '').trim() || distributorId,
+    };
+  }
+  return { id: '__unassigned__', name: 'Unassigned' };
+}
+
+function poParty(row, supplierToCompany) {
+  const distributorId = String(row?.distributorId ?? '').trim();
+  if (distributorId && supplierToCompany.has(distributorId)) {
+    return supplierToCompany.get(distributorId);
+  }
+  if (distributorId) {
+    return {
+      id: distributorId,
+      name: String(row?.distributorName ?? '').trim() || distributorId,
+    };
+  }
+  return { id: '__unassigned__', name: 'Unassigned' };
+}
+
+function sumPoIssuedForParty(outgoingCheques, partyId, supplierToCompany) {
+  const distId = String(partyId ?? '').trim();
   if (!distId) return { total: 0, count: 0 };
   let total = 0;
   let count = 0;
   for (const row of Array.isArray(outgoingCheques) ? outgoingCheques : []) {
-    const rowDistId = String(row.distributorId ?? '').trim() || '__unassigned__';
-    if (rowDistId !== distId) continue;
+    const rowPartyId = poParty(row, supplierToCompany).id;
+    if (rowPartyId !== distId) continue;
     const amount = Math.max(0, Number(row.amount) || 0);
     if (amount <= 0) continue;
     total += amount;
     count += 1;
   }
   return { total, count };
+}
+
+export function guaranteePartyId(row) {
+  const party = guaranteeParty(row);
+  return party.id === '__unassigned__' ? null : party.id;
 }
 
 function buildDistributorGuaranteeStatus({
@@ -307,34 +367,46 @@ function buildDistributorGuaranteeStatus({
   };
 }
 
-/** Per-distributor guarantee vs issued PO cheques (cash, cancelled, and returned excluded). */
-export function computeGuaranteeStatusByDistributor(guarantees, { outgoingCheques = [], asOfDate = '' } = {}) {
+/** Per-company guarantee vs issued PO cheques (cash, cancelled, and returned excluded). */
+export function computeGuaranteeStatusByDistributor(
+  guarantees,
+  { outgoingCheques = [], asOfDate = '', companies = [], suppliers = [] } = {},
+) {
   const asOf = String(asOfDate ?? '').slice(0, 10);
+  const companyRows = (Array.isArray(companies) ? companies : []).filter((company) =>
+    String(company?.id ?? '').trim(),
+  );
+  const useCompanies = companyRows.length > 0;
+  const supplierToCompany = useCompanies ? supplierCompanyIndex(companyRows) : new Map();
   const byDistributor = new Map();
 
+  const seedRows = useCompanies ? companyRows : Array.isArray(suppliers) ? suppliers : [];
+  for (const row of seedRows) {
+    const id = String(row?.id ?? '').trim();
+    if (!id) continue;
+    const name = String(row?.name ?? '').trim() || id;
+    byDistributor.set(id, { distributorId: id, distributorName: name, guarantees: [] });
+  }
+
   for (const g of Array.isArray(guarantees) ? guarantees : []) {
-    const rawId = String(g.distributorId ?? '').trim();
-    const distributorId = rawId || '__unassigned__';
-    const distributorName = rawId
-      ? String(g.distributorName ?? '').trim() || rawId
-      : 'Unassigned';
-    if (!byDistributor.has(distributorId)) {
-      byDistributor.set(distributorId, { distributorId, distributorName, guarantees: [] });
+    const party = guaranteeParty(g);
+    if (!byDistributor.has(party.id)) {
+      byDistributor.set(party.id, { distributorId: party.id, distributorName: party.name, guarantees: [] });
+    } else if (party.name) {
+      byDistributor.get(party.id).distributorName = byDistributor.get(party.id).distributorName || party.name;
     }
-    byDistributor.get(distributorId).guarantees.push(g);
+    byDistributor.get(party.id).guarantees.push(g);
   }
 
   for (const row of Array.isArray(outgoingCheques) ? outgoingCheques : []) {
-    const rawId = String(row.distributorId ?? '').trim();
-    const distributorId = rawId || '__unassigned__';
-    if (byDistributor.has(distributorId)) continue;
-    const distributorName = rawId ? String(row.distributorName ?? '').trim() || rawId : 'Unassigned';
-    byDistributor.set(distributorId, { distributorId, distributorName, guarantees: [] });
+    const party = poParty(row, supplierToCompany);
+    if (byDistributor.has(party.id)) continue;
+    byDistributor.set(party.id, { distributorId: party.id, distributorName: party.name, guarantees: [] });
   }
 
   const statuses = [];
   for (const { distributorId, distributorName, guarantees: distGuarantees } of byDistributor.values()) {
-    const { total, count } = sumPoIssuedForDistributor(outgoingCheques, distributorId);
+    const { total, count } = sumPoIssuedForParty(outgoingCheques, distributorId, supplierToCompany);
     statuses.push(
       buildDistributorGuaranteeStatus({
         distributorId,
@@ -354,13 +426,16 @@ export function computeGuaranteeStatusByDistributor(guarantees, { outgoingCheque
 export function summarizeGuaranteesByDistributor(guarantees) {
   const byDistributor = new Map();
   for (const g of Array.isArray(guarantees) ? guarantees : []) {
-    const distributorId = String(g.distributorId ?? '').trim();
-    const key = distributorId || '__unassigned__';
-    const distributorName = distributorId
-      ? String(g.distributorName ?? '').trim() || distributorId
-      : 'Unassigned';
+    const party = guaranteeParty(g);
+    const key = party.id;
+    const assigned = key !== '__unassigned__';
     if (!byDistributor.has(key)) {
-      byDistributor.set(key, { distributorId: distributorId || null, distributorName, total: 0, count: 0 });
+      byDistributor.set(key, {
+        distributorId: assigned ? key : null,
+        distributorName: party.name,
+        total: 0,
+        count: 0,
+      });
     }
     const row = byDistributor.get(key);
     row.total += Math.max(0, Number(g.amount) || 0);

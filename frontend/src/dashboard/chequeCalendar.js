@@ -212,6 +212,8 @@ export function buildChequeCalendarItems({
       date: chequeDate,
       kind: 'outgoing',
       source: 'outgoing',
+      distributorId: c.distributorId || '',
+      distributorName: c.distributorName || '',
       title: c.product || 'Purchase',
       subtitle: [
         c.distributorName,

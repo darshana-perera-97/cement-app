@@ -25,6 +25,7 @@ const ENTITY_RULES = [
   ['/api/stocks', 'stock addition'],
   ['/api/lorries', 'lorry'],
   ['/api/distributors', 'distributor'],
+  ['/api/companies', 'company'],
   ['/api/promotion-rules', 'promotion rule'],
   ['/api/promotions', 'promotion'],
   ['/api/cash-book-entries', 'cash book entry'],

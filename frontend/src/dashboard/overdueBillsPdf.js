@@ -49,7 +49,7 @@ function groupRowsByShop(rows) {
     .sort((a, b) => a.shop.localeCompare(b.shop));
 }
 
-function buildGroupedTableBody(rows) {
+function buildGroupedTableBody(rows, { billNoun = 'overdue bill' } = {}) {
   const body = [];
   const subtotalRowIndices = new Set();
 
@@ -83,7 +83,7 @@ function buildGroupedTableBody(rows) {
     body.push([
       shop,
       '',
-      `${sortedBills.length} overdue bill${sortedBills.length === 1 ? '' : 's'} — shop total`,
+      `${sortedBills.length} ${billNoun}${sortedBills.length === 1 ? '' : 's'} — shop total`,
       '',
       '',
       '',
@@ -252,12 +252,15 @@ export function downloadSalesPersonOverduePdf(rows, options = {}) {
   doc.save(`sales-person-pending-bills-${safeDate}.pdf`);
 }
 
-/**
- * Build an A4 portrait PDF of overdue bills (multi-page when needed).
- * @param {Array<{ customerName: string, billDate: string, details: string, dueDate: string, daysFromBillDate?: number, daysOverdue: number, billTotal: number, outstandingAmount: number }>} rows
- */
-export function downloadOverdueBillsPdf(rows, options = {}) {
-  const { generatedAt = new Date() } = options;
+function downloadBillsAgingPdf(rows, options = {}) {
+  const {
+    generatedAt = new Date(),
+    title = 'Overdue bills',
+    note = 'Unpaid credit bills past each customer’s bill overdue window (default 14 days after bill date). Each shop lists individual bills plus total outstanding in LKR.',
+    filePrefix = 'overdue-bills',
+    billNoun = 'overdue bill',
+    filterNote = '',
+  } = options;
   const safeRows = rows || [];
 
   const doc = new jsPDF({
@@ -272,7 +275,7 @@ export function downloadOverdueBillsPdf(rows, options = {}) {
   doc.setFont('helvetica', 'bold');
   doc.setFontSize(16);
   doc.setTextColor(15, 23, 42);
-  doc.text('Overdue bills', margin, 16);
+  doc.text(title, margin, 16);
 
   doc.setFont('helvetica', 'normal');
   doc.setFontSize(9);
@@ -282,12 +285,15 @@ export function downloadOverdueBillsPdf(rows, options = {}) {
     timeStyle: 'short',
   });
   doc.text(`Generated: ${dateStr}`, margin, 22);
-  doc.text(
-    'Unpaid credit bills past each customer’s bill overdue window (default 14 days after bill date). Each shop lists individual bills plus total outstanding in LKR.',
-    margin,
-    27,
-  );
+  let noteY = 27;
+  if (String(filterNote).trim()) {
+    doc.text(String(filterNote).trim(), margin, noteY);
+    noteY += 5;
+  }
+  const noteLines = doc.splitTextToSize(note, pageW - margin * 2);
+  doc.text(noteLines, margin, noteY);
   doc.setTextColor(0, 0, 0);
+  const tableStartY = noteY + noteLines.length * 4 + 2;
 
   const head = [
     [
@@ -303,7 +309,7 @@ export function downloadOverdueBillsPdf(rows, options = {}) {
       "Customer's Total Pending",
     ],
   ];
-  const { body, subtotalRowIndices } = buildGroupedTableBody(safeRows);
+  const { body, subtotalRowIndices } = buildGroupedTableBody(safeRows, { billNoun });
 
   const grandOutstanding = safeRows.reduce((sum, r) => sum + (Number(r.outstandingAmount) || 0), 0);
   const grandBillTotal = safeRows.reduce((sum, r) => sum + (Number(r.billTotal) || 0), 0);
@@ -324,10 +330,10 @@ export function downloadOverdueBillsPdf(rows, options = {}) {
 
   autoTable(doc, {
     head,
-    body,
+    body: body.length > 0 ? body : [['—', '—', 'No bills', '—', '—', '—', '—', '0.00', '0.00', '0.00']],
     foot,
-    startY: 31,
-    margin: { top: 31, left: margin, right: margin, bottom: 16 },
+    startY: tableStartY,
+    margin: { top: tableStartY, left: margin, right: margin, bottom: 16 },
     styles: { fontSize: 6.5, cellPadding: 1.3, overflow: 'linebreak', valign: 'top' },
     headStyles: {
       fillColor: [71, 85, 105],
@@ -377,5 +383,26 @@ export function downloadOverdueBillsPdf(rows, options = {}) {
   }
 
   const safeDate = generatedAt.toISOString().slice(0, 10);
-  doc.save(`overdue-bills-${safeDate}.pdf`);
+  doc.save(`${filePrefix}-${safeDate}.pdf`);
+}
+
+/**
+ * Build an A4 portrait PDF of overdue bills (multi-page when needed).
+ * @param {Array<{ customerName: string, billDate: string, details: string, dueDate: string, daysFromBillDate?: number, daysOverdue: number, billTotal: number, outstandingAmount: number }>} rows
+ */
+export function downloadOverdueBillsPdf(rows, options = {}) {
+  downloadBillsAgingPdf(rows, options);
+}
+
+/**
+ * Pending bills PDF with the same columns as the overdue bills table.
+ */
+export function downloadPendingBillsPdf(rows, options = {}) {
+  downloadBillsAgingPdf(rows, {
+    ...options,
+    title: 'Pending bills',
+    note: 'Open credit bills after payments and item-return credits. Each shop lists individual bills plus total outstanding in LKR.',
+    filePrefix: 'pending-bills',
+    billNoun: 'pending bill',
+  });
 }

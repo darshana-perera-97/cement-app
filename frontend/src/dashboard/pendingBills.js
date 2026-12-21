@@ -1089,6 +1089,7 @@ export function buildCustomerInvoiceRows(
     rows.push({
       id: openingId,
       isOpeningBalance: true,
+      invoiceNumber: 'Opening',
       billDate,
       dueDate,
       settlementDays,
@@ -1132,6 +1133,7 @@ export function buildCustomerInvoiceRows(
 
     rows.push({
       id: bill.id,
+      invoiceNumber: String(bill.invoiceNumber ?? '').trim(),
       billDate: bill.date,
       dueDate,
       settlementDays,

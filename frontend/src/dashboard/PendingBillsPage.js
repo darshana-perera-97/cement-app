@@ -2,10 +2,9 @@ import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom';
 import { getApiBase } from '../apiBase';
 import { authFetch, isCollector } from '../auth';
-import { formatReportItemLabel } from './brandTheme';
-import { useBagProducts } from './BagProductsContext';
 import { buildPendingBillRows, buildReturnChequeRows } from './pendingBills';
 import { downloadReturnChequesPdf, returnChequeDocumentBlobUrl } from './returnChequesPdf';
+import { PendingBillsTable } from './AnalyticsPage';
 import RowDetailModal, { detailRowAttrs } from './RowDetailModal';
 import {
   LoadingSpinner,
@@ -34,28 +33,6 @@ const PAGE_TABS = [
   { id: 'pending-bills', label: 'Pending bills' },
   { id: 'return-cheques', label: 'Return Cheques' },
 ];
-
-function localYmd(d = new Date()) {
-  const y = d.getFullYear();
-  const m = String(d.getMonth() + 1).padStart(2, '0');
-  const day = String(d.getDate()).padStart(2, '0');
-  return `${y}-${m}-${day}`;
-}
-
-function daysFromYmdToToday(fromYmd, toYmd = localYmd()) {
-  if (!fromYmd || !toYmd || fromYmd.length < 10 || toYmd.length < 10) return 0;
-  const t0 = new Date(
-    parseInt(fromYmd.slice(0, 4), 10),
-    parseInt(fromYmd.slice(5, 7), 10) - 1,
-    parseInt(fromYmd.slice(8, 10), 10),
-  ).getTime();
-  const t1 = new Date(
-    parseInt(toYmd.slice(0, 4), 10),
-    parseInt(toYmd.slice(5, 7), 10) - 1,
-    parseInt(toYmd.slice(8, 10), 10),
-  ).getTime();
-  return Math.max(0, Math.round((t1 - t0) / (24 * 60 * 60 * 1000)));
-}
 
 function money(n) {
   return new Intl.NumberFormat(undefined, {
@@ -206,92 +183,18 @@ function ReturnDateSortPopup({ dateSort, onDateSortChange }) {
   );
 }
 
-function brandLineFromBill(bill, brandKey) {
-  if (!brandKey) return Number(bill.totalAmount) || 0;
-  const line = Number(bill[`${brandKey}Line`]);
-  if (line > 0) return line;
-  const bags = Number(bill[`${brandKey}Bags`]) || 0;
-  const price = Number(bill[`${brandKey}UnitPrice`]) || 0;
-  return Math.round(bags * price * 100) / 100;
-}
-
-/**
- * Same line shape as Reports “Bills by month”, limited to bills still outstanding
- * after payments, promotions, and item-return credits.
- */
-function buildPendingMonthlyBillRows(bills, outstandingByBillId, brands) {
-  const rows = [];
-  for (const bill of Array.isArray(bills) ? bills : []) {
-    const id = String(bill.id ?? '').trim();
-    if (!id || !outstandingByBillId.has(id)) continue;
-    const outstanding = Number(outstandingByBillId.get(id)) || 0;
-    if (outstanding <= 0.009) continue;
-
-    const date = String(bill.date ?? '').slice(0, 10);
-    const shop = String(bill.customerName ?? '').trim() || '—';
-    const originalTotal = Number(bill.totalAmount) || 0;
-    const scale =
-      originalTotal > 0.009 ? Math.min(1, Math.max(0, outstanding / originalTotal)) : 1;
-    const spendDays = daysFromYmdToToday(date);
-
-    let anyBrand = false;
-    for (const brand of brands) {
-      const bagCount = Number(bill[brand.bagsField]) || 0;
-      if (bagCount <= 0) continue;
-      anyBrand = true;
-      rows.push({
-        rowKey: `${bill.id || date}-${brand.key}`,
-        billId: id,
-        date,
-        shop,
-        invoiceNumber: String(bill.invoiceNumber ?? '').trim(),
-        bagType: formatReportItemLabel(brand) || brand.label,
-        brandKey: brand.key,
-        bagCount,
-        amount: Math.round(brandLineFromBill(bill, brand.key) * scale * 100) / 100,
-        totalAmount: Math.round(originalTotal * 100) / 100,
-        pendingAmount: Math.round(outstanding * 100) / 100,
-        settledDate: '',
-        daysToSettle: null,
-        spendDays,
-      });
-    }
-
-    if (!anyBrand) {
-      rows.push({
-        rowKey: `${bill.id || date}-total`,
-        billId: id,
-        date,
-        shop,
-        invoiceNumber: String(bill.invoiceNumber ?? '').trim(),
-        bagType: '—',
-        brandKey: '',
-        bagCount: 0,
-        amount: Math.round(outstanding * 100) / 100,
-        totalAmount: Math.round(originalTotal * 100) / 100,
-        pendingAmount: Math.round(outstanding * 100) / 100,
-        settledDate: '',
-        daysToSettle: null,
-        spendDays,
-      });
-    }
-  }
-
-  rows.sort((a, b) => {
-    const byDate = a.date.localeCompare(b.date);
-    if (byDate !== 0) return byDate;
-    const byShop = a.shop.localeCompare(b.shop);
-    if (byShop !== 0) return byShop;
-    return a.bagType.localeCompare(b.bagType);
-  });
-  return rows;
+function comparePendingBillRows(a, b) {
+  const dueCmp = String(a.dueDate ?? '').localeCompare(String(b.dueDate ?? ''));
+  if (dueCmp !== 0) return dueCmp;
+  const shopCmp = String(a.customerName ?? '').localeCompare(String(b.customerName ?? ''));
+  if (shopCmp !== 0) return shopCmp;
+  return (Number(b.outstandingAmount) || 0) - (Number(a.outstandingAmount) || 0);
 }
 
 function PendingBillsTab({
   loading,
   error,
   pendingRows,
-  brands,
   collectorView,
 }) {
   const [shopFilter, setShopFilter] = useState('');
@@ -300,7 +203,7 @@ function PendingBillsTab({
   const shopOptions = useMemo(() => {
     const shops = new Set();
     for (const row of pendingRows) {
-      const shop = String(row.shop ?? '').trim();
+      const shop = String(row.customerName ?? '').trim();
       if (shop && shop !== '—') shops.add(shop);
     }
     if (shopFilter && shopFilter !== '—') shops.add(shopFilter);
@@ -310,84 +213,35 @@ function PendingBillsTab({
   const filteredRows = useMemo(() => {
     const shop = shopFilter.trim();
     return pendingRows.filter((r) => {
-      if (shop && r.shop !== shop) return false;
+      if (shop && r.customerName !== shop) return false;
       return rowMatchesQuery(search, [
-        r.date,
-        r.shop,
+        r.customerName,
         r.invoiceNumber,
-        r.bagType,
-        r.bagCount,
-        r.bagCount.toLocaleString(),
-        r.amount,
-        money(r.amount),
-        r.totalAmount,
-        money(r.totalAmount),
-        r.pendingAmount,
-        money(r.pendingAmount),
-        r.spendDays,
+        r.details,
+        r.billDate,
+        r.dueDate,
+        r.daysOverdue,
+        r.daysFromBillDate,
+        r.outstandingAmount,
+        r.billTotal,
       ]);
     });
   }, [pendingRows, shopFilter, search]);
-
-  const pendingByShop = useMemo(() => {
-    const map = new Map();
-    const seenBills = new Set();
-    for (const r of filteredRows) {
-      const billKey = r.billId || r.rowKey;
-      if (seenBills.has(billKey)) continue;
-      seenBills.add(billKey);
-      const shop = String(r.shop ?? '').trim() || '—';
-      map.set(shop, (map.get(shop) || 0) + (Number(r.pendingAmount) || 0));
-    }
-    return map;
-  }, [filteredRows]);
-
-  const totals = useMemo(() => {
-    const seenBills = new Set();
-    return filteredRows.reduce(
-      (acc, r) => {
-        const next = {
-          bagCount: acc.bagCount + r.bagCount,
-          totalAmount: acc.totalAmount,
-          pendingAmount: acc.pendingAmount,
-        };
-        const billKey = r.billId || r.rowKey;
-        if (!seenBills.has(billKey)) {
-          seenBills.add(billKey);
-          next.totalAmount += Number(r.totalAmount) || 0;
-          next.pendingAmount += Number(r.pendingAmount) || 0;
-        }
-        return next;
-      },
-      { bagCount: 0, totalAmount: 0, pendingAmount: 0 },
-    );
-  }, [filteredRows]);
-
-  const pagination = useTablePagination(filteredRows.length, [shopFilter, search]);
-  const pagedRows = useMemo(
-    () => filteredRows.slice(pagination.offset, pagination.offset + pagination.pageSize),
-    [filteredRows, pagination.offset, pagination.pageSize],
-  );
-
-  const emptyMessage =
-    shopFilter || search.trim()
-      ? 'No pending bills match your shop or search.'
-      : 'No pending bills.';
 
   return (
     <div className="rounded-[20px] bg-white p-5 shadow-lg shadow-slate-200/40 ring-1 ring-slate-100 sm:p-6">
       <h2 className="text-sm font-bold text-slate-900">Pending bills</h2>
       <p className="mt-0.5 text-xs text-slate-500">
         {collectorView
-          ? 'Unsettled credit bills for your assigned shops, after payments and item-return credits. Same columns as Bills by month.'
-          : 'Open credit bills after payments and item-return credits, oldest first. Spend days count from the bill date.'}
+          ? 'Unsettled credit bills for your assigned shops, with the same columns as overdue bills.'
+          : 'Open credit bills after payments and item-return credits, with the same columns as overdue bills.'}
       </p>
 
       <div className="mt-4">
         <TableFiltersBar
           hint={
             !loading && pendingRows.length > 0
-              ? `Showing ${filteredRows.length} of ${pendingRows.length} line${
+              ? `Showing ${filteredRows.length} of ${pendingRows.length} bill${
                   pendingRows.length === 1 ? '' : 's'
                 }`
               : null
@@ -414,7 +268,7 @@ function PendingBillsTab({
               type="search"
               value={search}
               onChange={(e) => setSearch(e.target.value)}
-              placeholder="Shop, invoice #, bag type, date, amount…"
+              placeholder="Customer, invoice #, details, dates, amount…"
               className={filterControl}
             />
           </label>
@@ -426,174 +280,19 @@ function PendingBillsTab({
           </p>
         ) : null}
 
-        <div className={`mt-5 ${mobileCardList}`}>
-          {loading ? (
-            <p className="rounded-[20px] bg-white px-4 py-8 text-center text-sm text-slate-500 shadow-md ring-1 ring-slate-100">
-              <LoadingSpinner />
-            </p>
-          ) : filteredRows.length === 0 ? (
-            <p className="rounded-[20px] bg-white px-4 py-8 text-center text-sm text-slate-500 shadow-md ring-1 ring-slate-100">
-              {emptyMessage}
-            </p>
-          ) : (
-            <>
-              {pagedRows.map((r) => (
-                <MobileRowCard
-                  key={r.rowKey}
-                  title={r.shop}
-                  subtitle={r.date}
-                  badge={r.bagType !== '—' ? r.bagType : null}
-                  fields={[
-                    { label: 'Invoice #', value: r.invoiceNumber || '—' },
-                    { label: 'Bags', value: r.bagCount.toLocaleString() },
-                    { label: 'Total Bill amount', value: money(r.totalAmount) },
-                    { label: 'Pending amount from bill', value: money(r.pendingAmount) },
-                    { label: 'Spend days', value: r.spendDays != null ? r.spendDays : '—' },
-                    { label: 'Settled', value: r.settledDate || '—' },
-                    { label: 'Days', value: r.daysToSettle != null ? r.daysToSettle : '—' },
-                    {
-                      label: "Customer's Total Pending",
-                      value: money(pendingByShop.get(String(r.shop ?? '').trim() || '—') || 0),
-                    },
-                  ]}
-                />
-              ))}
-              <div className="flex flex-col gap-1 rounded-2xl bg-indigo-50 px-4 py-3 text-sm font-semibold text-slate-900 ring-1 ring-indigo-100">
-                <div className="flex items-center justify-between gap-3">
-                  <span>
-                    Total ({filteredRows.length} line
-                    {filteredRows.length === 1 ? '' : 's'})
-                  </span>
-                  <span className="tabular-nums text-indigo-900">
-                    {totals.bagCount.toLocaleString()} bags
-                  </span>
-                </div>
-                <p className="text-xs font-medium text-indigo-800/80">
-                  Total Bill amount {money(totals.totalAmount)} · Customer&apos;s Total Pending{' '}
-                  {money(totals.pendingAmount)}
-                </p>
-              </div>
-            </>
-          )}
-        </div>
-
-        <div className={`mt-5 hidden sm:block ${scrollTableWrap}`}>
-          <table className="w-full min-w-[1100px] data-table border-separate border-spacing-0 text-left text-sm">
-            <thead className={stickyThead}>
-              <tr className="text-xs font-semibold uppercase tracking-wide text-slate-500">
-                <th className={`whitespace-nowrap px-4 py-3 ${stickyFirstTh}`}>Date</th>
-                <th className="whitespace-nowrap px-4 py-3">Shop name</th>
-                <th className="whitespace-nowrap px-4 py-3">Invoice #</th>
-                <th className="whitespace-nowrap px-4 py-3">Bag type</th>
-                <th className="whitespace-nowrap px-4 py-3 text-right">Bag count</th>
-                <th className="whitespace-nowrap px-4 py-3 text-right">Total Bill amount</th>
-                <th className="whitespace-nowrap px-4 py-3 text-right">Pending amount from bill</th>
-                <th className="whitespace-nowrap px-4 py-3 text-right">Spend days</th>
-                <th className="whitespace-nowrap px-4 py-3">Bill settled date</th>
-                <th className="whitespace-nowrap px-4 py-3 text-right">Days to settle</th>
-                <th className="whitespace-nowrap px-4 py-3 text-right">Customer&apos;s Total Pending</th>
-              </tr>
-            </thead>
-            <tbody>
-              {loading ? (
-                <tr>
-                  <td colSpan={11} className="px-4 py-8 text-center text-slate-500">
-                    <LoadingSpinner />
-                  </td>
-                </tr>
-              ) : filteredRows.length === 0 ? (
-                <tr>
-                  <td colSpan={11} className="px-4 py-8 text-center text-slate-500">
-                    {emptyMessage}
-                  </td>
-                </tr>
-              ) : (
-                pagedRows.map((r) => {
-                  const brand = brands.find((b) => b.key === r.brandKey);
-                  const shopKey = String(r.shop ?? '').trim() || '—';
-                  return (
-                    <tr key={r.rowKey} className="border-t border-slate-100 hover:bg-slate-50/80">
-                      <td className={`whitespace-nowrap px-4 py-3 tabular-nums text-slate-600 ${stickyFirstTd}`}>
-                        {r.date}
-                      </td>
-                      <td className="whitespace-nowrap px-4 py-3 font-medium text-slate-900">{r.shop}</td>
-                      <td className="whitespace-nowrap px-4 py-3 font-medium tabular-nums text-slate-800">
-                        {r.invoiceNumber || '—'}
-                      </td>
-                      <td className="whitespace-nowrap px-4 py-3">
-                        {r.bagType !== '—' ? (
-                          <span
-                            className={`inline-flex rounded-lg px-2.5 py-1 text-xs font-semibold ${
-                              brand?.iconBg || 'bg-slate-100 text-slate-700'
-                            }`}
-                          >
-                            {r.bagType}
-                          </span>
-                        ) : (
-                          '—'
-                        )}
-                      </td>
-                      <td className="whitespace-nowrap px-4 py-3 text-right tabular-nums text-slate-800">
-                        {r.bagCount.toLocaleString()}
-                      </td>
-                      <td className="whitespace-nowrap px-4 py-3 text-right tabular-nums text-slate-600">
-                        {money(r.totalAmount)}
-                      </td>
-                      <td className="whitespace-nowrap px-4 py-3 text-right font-semibold tabular-nums text-slate-900">
-                        {money(r.pendingAmount)}
-                      </td>
-                      <td className="whitespace-nowrap px-4 py-3 text-right tabular-nums text-slate-600">
-                        {r.spendDays != null ? r.spendDays : '—'}
-                      </td>
-                      <td className="whitespace-nowrap px-4 py-3 tabular-nums text-slate-600">
-                        {r.settledDate || '—'}
-                      </td>
-                      <td className="whitespace-nowrap px-4 py-3 text-right tabular-nums text-slate-600">
-                        {r.daysToSettle != null ? r.daysToSettle : '—'}
-                      </td>
-                      <td className="whitespace-nowrap px-4 py-3 text-right font-semibold tabular-nums text-slate-800">
-                        {money(pendingByShop.get(shopKey) || 0)}
-                      </td>
-                    </tr>
-                  );
-                })
-              )}
-            </tbody>
-            {!loading && filteredRows.length > 0 ? (
-              <tfoot>
-                <tr className="border-t-2 border-slate-200 bg-indigo-50/60 font-semibold text-slate-900">
-                  <td className="px-4 py-3" colSpan={4}>
-                    Total ({filteredRows.length} line{filteredRows.length === 1 ? '' : 's'})
-                  </td>
-                  <td className="whitespace-nowrap px-4 py-3 text-right tabular-nums">
-                    {totals.bagCount.toLocaleString()}
-                  </td>
-                  <td className="whitespace-nowrap px-4 py-3 text-right tabular-nums text-slate-700">
-                    {money(totals.totalAmount)}
-                  </td>
-                  <td className="whitespace-nowrap px-4 py-3 text-right tabular-nums text-indigo-900">
-                    {money(totals.pendingAmount)}
-                  </td>
-                  <td className="px-4 py-3" colSpan={3} />
-                  <td className="whitespace-nowrap px-4 py-3 text-right tabular-nums text-indigo-900">
-                    {money(totals.pendingAmount)}
-                  </td>
-                </tr>
-              </tfoot>
-            ) : null}
-          </table>
-        </div>
-        {!loading && filteredRows.length > 0 ? (
-          <TablePaginationBar
-            className="mt-4"
-            page={pagination.page}
-            totalPages={pagination.totalPages}
-            pageSize={pagination.pageSize}
-            totalCount={filteredRows.length}
-            onPageChange={pagination.setPage}
-            onPageSizeChange={pagination.setPageSize}
-          />
-        ) : null}
+        {loading ? (
+          <div className="mt-5 flex justify-center py-16">
+            <LoadingSpinner size="lg" />
+          </div>
+        ) : (
+          <div className="mt-5">
+            <PendingBillsTable
+              rows={filteredRows}
+              totalLoadedCount={pendingRows.length}
+              resetKey={`${shopFilter}|${search}`}
+            />
+          </div>
+        )}
       </div>
     </div>
   );
@@ -1118,7 +817,6 @@ function ReturnChequesTab({ loading, error, returnChequeRows, collectorView }) {
 }
 
 export default function PendingBillsPage() {
-  const { brands } = useBagProducts();
   const collectorView = isCollector();
   const [activeTab, setActiveTab] = useState('pending-bills');
   const [bills, setBills] = useState([]);
@@ -1171,23 +869,13 @@ export default function PendingBillsPage() {
     load();
   }, [load]);
 
-  const outstandingByBillId = useMemo(() => {
-    const map = new Map();
-    const rows = buildPendingBillRows(customers, bills, payments, {
-      promotions,
-      returnsRows,
-    });
-    for (const row of rows) {
-      const id = String(row.id ?? '').trim();
-      if (!id || row.isOpeningBalance || row.isReturnCheque) continue;
-      map.set(id, Number(row.outstandingAmount) || 0);
-    }
-    return map;
-  }, [customers, bills, payments, promotions, returnsRows]);
-
   const pendingRows = useMemo(
-    () => buildPendingMonthlyBillRows(bills, outstandingByBillId, brands),
-    [bills, outstandingByBillId, brands],
+    () =>
+      buildPendingBillRows(customers, bills, payments, {
+        promotions,
+        returnsRows,
+      }).sort(comparePendingBillRows),
+    [customers, bills, payments, promotions, returnsRows],
   );
 
   const returnChequeRows = useMemo(
@@ -1255,7 +943,6 @@ export default function PendingBillsPage() {
             loading={loading}
             error={error}
             pendingRows={pendingRows}
-            brands={brands}
             collectorView={collectorView}
           />
         ) : (

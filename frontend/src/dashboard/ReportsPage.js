@@ -23,8 +23,8 @@ import {
   stickyThead,
   useTablePagination,
 } from './tableToolbar';
-import { OverdueBillsTable } from './AnalyticsPage';
-import { downloadOverdueBillsPdf } from './overdueBillsPdf';
+import { OverdueBillsTable, PendingBillsTable } from './AnalyticsPage';
+import { downloadOverdueBillsPdf, downloadPendingBillsPdf } from './overdueBillsPdf';
 import { buildPendingBillRows } from './pendingBills';
 import { buildChequeTableRows, cdmPortion, chequePortion, getPaymentCdmDeposits, getPaymentCheques, getPaymentOnlineTransfers, onlineTransferPortion } from './paymentCheques';
 import { downloadDailyCollectionsReportPdf } from './dailyCollectionsReportPdf';
@@ -1831,85 +1831,20 @@ export default function ReportsPage() {
     [bills, billSettledDateLookup, billsMonthRange],
   );
 
-  const outstandingByBillId = useMemo(() => {
-    const map = new Map();
+  const pendingBillRows = useMemo(() => {
     const rows = buildPendingBillRows(customers, bills, payments, {
       promotions,
       returnsRows,
     });
-    for (const row of rows) {
-      const id = String(row.id ?? '').trim();
-      if (!id || row.isOpeningBalance || row.isReturnCheque) continue;
-      map.set(id, Number(row.outstandingAmount) || 0);
-    }
-    return map;
-  }, [customers, bills, payments, promotions, returnsRows]);
-
-  const pendingBillRows = useMemo(() => {
-    const rows = [];
-    for (const bill of Array.isArray(bills) ? bills : []) {
-      const id = String(bill.id ?? '').trim();
-      if (!id || !outstandingByBillId.has(id)) continue;
-      const outstanding = Number(outstandingByBillId.get(id)) || 0;
-      if (outstanding <= 0.009) continue;
-
-      const date = String(bill.date ?? '').slice(0, 10);
-      const shop = String(bill.customerName ?? '').trim() || '—';
-      const originalTotal = Number(bill.totalAmount) || 0;
-      const spendDays = daysFromYmdToToday(date);
-
-      let anyBrand = false;
-      for (const brand of brands) {
-        const bagCount = Number(bill[brand.bagsField]) || 0;
-        if (bagCount <= 0) continue;
-        anyBrand = true;
-        rows.push({
-          rowKey: `${bill.id || date}-${brand.key}`,
-          billId: id,
-          date,
-          shop,
-          invoiceNumber: String(bill.invoiceNumber ?? '').trim(),
-          bagType: formatReportItemLabel(brand) || brand.label,
-          brandKey: brand.key,
-          bagCount,
-          amount: brandLineFromBill(bill, brand.key),
-          totalAmount: Math.round(originalTotal * 100) / 100,
-          pendingAmount: Math.round(outstanding * 100) / 100,
-          settledDate: '',
-          daysToSettle: null,
-          spendDays,
-        });
-      }
-
-      if (!anyBrand) {
-        rows.push({
-          rowKey: `${bill.id || date}-total`,
-          billId: id,
-          date,
-          shop,
-          invoiceNumber: String(bill.invoiceNumber ?? '').trim(),
-          bagType: '—',
-          brandKey: '',
-          bagCount: 0,
-          amount: Math.round(outstanding * 100) / 100,
-          totalAmount: Math.round(originalTotal * 100) / 100,
-          pendingAmount: Math.round(outstanding * 100) / 100,
-          settledDate: '',
-          daysToSettle: null,
-          spendDays,
-        });
-      }
-    }
-
     rows.sort((a, b) => {
-      const byDate = a.date.localeCompare(b.date);
-      if (byDate !== 0) return byDate;
-      const byShop = a.shop.localeCompare(b.shop);
-      if (byShop !== 0) return byShop;
-      return a.bagType.localeCompare(b.bagType);
+      const dueCmp = String(a.dueDate ?? '').localeCompare(String(b.dueDate ?? ''));
+      if (dueCmp !== 0) return dueCmp;
+      const shopCmp = String(a.customerName ?? '').localeCompare(String(b.customerName ?? ''));
+      if (shopCmp !== 0) return shopCmp;
+      return (Number(b.outstandingAmount) || 0) - (Number(a.outstandingAmount) || 0);
     });
     return rows;
-  }, [bills, outstandingByBillId, brands]);
+  }, [customers, bills, payments, promotions, returnsRows]);
 
   const companyUnloadRows = useMemo(
     () => buildCompanyUnloadRows(bills, promotions, brands),
@@ -1980,16 +1915,37 @@ export default function ReportsPage() {
   const billsMonthShopOptions = useMemo(() => {
     const shops = new Set();
     for (const row of sourceBillRows) {
-      const shop = String(row.shop ?? '').trim();
+      const shop = String(
+        billsReportIsPending ? row.customerName ?? '' : row.shop ?? '',
+      ).trim();
       if (shop && shop !== '—') shops.add(shop);
     }
     if (billsMonthShop && billsMonthShop !== '—') shops.add(billsMonthShop);
     return [...shops].sort((a, b) => a.localeCompare(b));
-  }, [sourceBillRows, billsMonthShop]);
+  }, [sourceBillRows, billsMonthShop, billsReportIsPending]);
+
+  const filteredPendingBillRows = useMemo(() => {
+    if (!billsReportIsPending) return [];
+    const shop = billsMonthShop.trim();
+    return pendingBillRows.filter((r) => {
+      if (shop && r.customerName !== shop) return false;
+      return rowMatchesQuery(billsMonthSearch, [
+        r.customerName,
+        r.invoiceNumber,
+        r.details,
+        r.billDate,
+        r.dueDate,
+        r.daysOverdue,
+        r.daysFromBillDate,
+        r.outstandingAmount,
+        r.billTotal,
+      ]);
+    });
+  }, [billsReportIsPending, pendingBillRows, billsMonthShop, billsMonthSearch]);
 
   const filteredMonthlyBillRows = useMemo(() => {
     const shop = billsMonthShop.trim();
-    return sourceBillRows.filter((r) => {
+    return monthlyBillRows.filter((r) => {
       if (shop && r.shop !== shop) return false;
       return rowMatchesQuery(billsMonthSearch, [
         r.date,
@@ -2000,54 +1956,24 @@ export default function ReportsPage() {
         r.bagCount.toLocaleString(),
         r.amount,
         money(r.amount),
-        r.totalAmount,
-        money(r.totalAmount),
-        r.pendingAmount,
-        money(r.pendingAmount),
         r.settledDate,
         r.daysToSettle,
         r.spendDays,
       ]);
     });
-  }, [sourceBillRows, billsMonthShop, billsMonthSearch]);
+  }, [monthlyBillRows, billsMonthShop, billsMonthSearch]);
 
-  const pendingByShopForBillsReport = useMemo(() => {
-    if (!billsReportIsPending) return new Map();
-    const map = new Map();
-    const seenBills = new Set();
-    for (const r of filteredMonthlyBillRows) {
-      const billKey = r.billId || r.rowKey;
-      if (seenBills.has(billKey)) continue;
-      seenBills.add(billKey);
-      const shop = String(r.shop ?? '').trim() || '—';
-      map.set(shop, (map.get(shop) || 0) + (Number(r.pendingAmount) || 0));
-    }
-    return map;
-  }, [billsReportIsPending, filteredMonthlyBillRows]);
-
-  const monthlyBillTotals = useMemo(() => {
-    const seenBills = new Set();
-    return filteredMonthlyBillRows.reduce(
-      (acc, r) => {
-        const next = {
+  const monthlyBillTotals = useMemo(
+    () =>
+      filteredMonthlyBillRows.reduce(
+        (acc, r) => ({
           bagCount: acc.bagCount + r.bagCount,
           amount: acc.amount + r.amount,
-          totalAmount: acc.totalAmount,
-          pendingAmount: acc.pendingAmount,
-        };
-        if (billsReportIsPending) {
-          const billKey = r.billId || r.rowKey;
-          if (!seenBills.has(billKey)) {
-            seenBills.add(billKey);
-            next.totalAmount += Number(r.totalAmount) || 0;
-            next.pendingAmount += Number(r.pendingAmount) || 0;
-          }
-        }
-        return next;
-      },
-      { bagCount: 0, amount: 0, totalAmount: 0, pendingAmount: 0 },
-    );
-  }, [filteredMonthlyBillRows, billsReportIsPending]);
+        }),
+        { bagCount: 0, amount: 0 },
+      ),
+    [filteredMonthlyBillRows],
+  );
 
   const billsMonthFilterNote = useMemo(() => {
     const parts = [];
@@ -2872,14 +2798,20 @@ export default function ReportsPage() {
   ]);
 
   const handleDownloadMonthlyBills = useCallback(() => {
+    if (billsReportTab === 'pending') {
+      downloadPendingBillsPdf(filteredPendingBillRows, {
+        filterNote: billsMonthFilterNote,
+      });
+      return;
+    }
     downloadMonthlyBillsPdf(
       {
-        monthLabel: billsReportTab === 'pending' ? 'Pending bills' : billsMonthLabel,
+        monthLabel: billsMonthLabel,
         filterNote: billsMonthFilterNote,
         rows: filteredMonthlyBillRows,
         totals: monthlyBillTotals,
       },
-      { monthSlug: billsReportTab === 'pending' ? 'pending' : billsMonth },
+      { monthSlug: billsMonth },
     );
   }, [
     billsReportTab,
@@ -2887,6 +2819,7 @@ export default function ReportsPage() {
     billsMonthLabel,
     billsMonthFilterNote,
     filteredMonthlyBillRows,
+    filteredPendingBillRows,
     monthlyBillTotals,
   ]);
 
@@ -4727,8 +4660,8 @@ export default function ReportsPage() {
         subtitle={
           billsReportIsPending
             ? collectorReportsView
-              ? 'Unsettled credit bills for your assigned shops. Spend days count from the bill date.'
-              : 'Unsettled credit bills. Spend days count from the bill date.'
+              ? 'Unsettled credit bills for your assigned shops, with the same columns as overdue bills.'
+              : 'Unsettled credit bills, with the same columns as overdue bills.'
             : collectorReportsView
               ? `Credit bills for your assigned shops in ${billsMonthLabel} — settled date from payments (oldest bills first)`
               : `All credit bills in ${billsMonthLabel} — settled date from payments (oldest bills first)`
@@ -4762,9 +4695,13 @@ export default function ReportsPage() {
         <TableFiltersBar
           hint={
             !loading && sourceBillRows.length > 0
-              ? `Showing ${filteredMonthlyBillRows.length} of ${sourceBillRows.length} line${
-                  sourceBillRows.length === 1 ? '' : 's'
-                }`
+              ? billsReportIsPending
+                ? `Showing ${filteredPendingBillRows.length} of ${pendingBillRows.length} bill${
+                    pendingBillRows.length === 1 ? '' : 's'
+                  }`
+                : `Showing ${filteredMonthlyBillRows.length} of ${monthlyBillRows.length} line${
+                    monthlyBillRows.length === 1 ? '' : 's'
+                  }`
               : null
           }
         >
@@ -4800,7 +4737,11 @@ export default function ReportsPage() {
               type="search"
               value={billsMonthSearch}
               onChange={(e) => setBillsMonthSearch(e.target.value)}
-              placeholder="Shop, invoice #, bag type, date, amount…"
+              placeholder={
+                billsReportIsPending
+                  ? 'Customer, invoice #, details, dates, amount…'
+                  : 'Shop, invoice #, bag type, date, amount…'
+              }
               className={filterControl}
             />
           </label>
@@ -4814,6 +4755,22 @@ export default function ReportsPage() {
           </button>
         </TableFiltersBar>
 
+        {billsReportIsPending ? (
+          loading ? (
+            <div className="mt-5 py-10 text-center text-sm text-slate-500">
+              <LoadingSpinner />
+            </div>
+          ) : (
+            <div className="mt-5">
+              <PendingBillsTable
+                rows={filteredPendingBillRows}
+                totalLoadedCount={pendingBillRows.length}
+                resetKey={`${billsMonthShop}|${billsMonthSearch}`}
+              />
+            </div>
+          )
+        ) : (
+          <>
         <div className="mt-5 space-y-3 sm:hidden">
           {loading ? (
             <p className="rounded-[20px] bg-white px-4 py-8 text-center text-sm text-slate-500 shadow-md ring-1 ring-slate-100">
@@ -4831,35 +4788,14 @@ export default function ReportsPage() {
                   title={r.shop}
                   subtitle={r.date}
                   badge={r.bagType !== '—' ? r.bagType : null}
-                  fields={
-                    billsReportIsPending
-                      ? [
-                          { label: 'Invoice #', value: r.invoiceNumber || '—' },
-                          { label: 'Bags', value: r.bagCount.toLocaleString() },
-                          { label: 'Total Bill amount', value: money(r.totalAmount) },
-                          {
-                            label: 'Pending amount from bill',
-                            value: money(r.pendingAmount),
-                          },
-                          { label: 'Spend days', value: r.spendDays != null ? r.spendDays : '—' },
-                          { label: 'Settled', value: r.settledDate || '—' },
-                          { label: 'Days', value: r.daysToSettle != null ? r.daysToSettle : '—' },
-                          {
-                            label: "Customer's Total Pending",
-                            value: money(
-                              pendingByShopForBillsReport.get(String(r.shop ?? '').trim() || '—') || 0,
-                            ),
-                          },
-                        ]
-                      : [
-                          { label: 'Invoice #', value: r.invoiceNumber || '—' },
-                          { label: 'Bags', value: r.bagCount.toLocaleString() },
-                          { label: 'Amount', value: money(r.amount) },
-                          { label: 'Spend days', value: r.spendDays != null ? r.spendDays : '—' },
-                          { label: 'Settled', value: r.settledDate || '—' },
-                          { label: 'Days', value: r.daysToSettle != null ? r.daysToSettle : '—' },
-                        ]
-                  }
+                  fields={[
+                    { label: 'Invoice #', value: r.invoiceNumber || '—' },
+                    { label: 'Bags', value: r.bagCount.toLocaleString() },
+                    { label: 'Amount', value: money(r.amount) },
+                    { label: 'Spend days', value: r.spendDays != null ? r.spendDays : '—' },
+                    { label: 'Settled', value: r.settledDate || '—' },
+                    { label: 'Days', value: r.daysToSettle != null ? r.daysToSettle : '—' },
+                  ]}
                 />
               ))}
               <div className="flex flex-col gap-1 rounded-2xl bg-indigo-50 px-4 py-3 text-sm font-semibold text-slate-900 ring-1 ring-indigo-100">
@@ -4869,27 +4805,16 @@ export default function ReportsPage() {
                     {filteredMonthlyBillRows.length === 1 ? '' : 's'})
                   </span>
                   <span className="tabular-nums text-indigo-900">
-                    {monthlyBillTotals.bagCount.toLocaleString()} bags
-                    {billsReportIsPending ? '' : ` · ${money(monthlyBillTotals.amount)}`}
+                    {monthlyBillTotals.bagCount.toLocaleString()} bags · {money(monthlyBillTotals.amount)}
                   </span>
                 </div>
-                {billsReportIsPending ? (
-                  <p className="text-xs font-medium text-indigo-800/80">
-                    Total Bill amount {money(monthlyBillTotals.totalAmount)} · Customer&apos;s Total
-                    Pending {money(monthlyBillTotals.pendingAmount)}
-                  </p>
-                ) : null}
               </div>
             </>
           )}
         </div>
 
         <div className={`mt-5 hidden sm:block ${scrollTableWrap}`}>
-          <table
-            className={`w-full data-table border-separate border-spacing-0 text-left text-sm ${
-              billsReportIsPending ? 'min-w-[1100px]' : 'min-w-[900px]'
-            }`}
-          >
+          <table className="w-full min-w-[900px] data-table border-separate border-spacing-0 text-left text-sm">
             <thead className={stickyThead}>
               <tr className="text-xs font-semibold uppercase tracking-wide text-slate-500">
                 <th className={`whitespace-nowrap px-4 py-3 ${stickyFirstTh}`}>Date</th>
@@ -4897,45 +4822,28 @@ export default function ReportsPage() {
                 <th className="whitespace-nowrap px-4 py-3">Invoice #</th>
                 <th className="whitespace-nowrap px-4 py-3">Bag type</th>
                 <th className="whitespace-nowrap px-4 py-3 text-right">Bag count</th>
-                {billsReportIsPending ? (
-                  <>
-                    <th className="whitespace-nowrap px-4 py-3 text-right">Total Bill amount</th>
-                    <th className="whitespace-nowrap px-4 py-3 text-right">Pending amount from bill</th>
-                  </>
-                ) : (
-                  <th className="whitespace-nowrap px-4 py-3 text-right">Amount</th>
-                )}
+                <th className="whitespace-nowrap px-4 py-3 text-right">Amount</th>
                 <th className="whitespace-nowrap px-4 py-3 text-right">Spend days</th>
                 <th className="whitespace-nowrap px-4 py-3">Bill settled date</th>
                 <th className="whitespace-nowrap px-4 py-3 text-right">Days to settle</th>
-                {billsReportIsPending ? (
-                  <th className="whitespace-nowrap px-4 py-3 text-right">Customer&apos;s Total Pending</th>
-                ) : null}
               </tr>
             </thead>
             <tbody>
               {loading ? (
                 <tr>
-                  <td
-                    colSpan={billsReportIsPending ? 11 : 9}
-                    className="px-4 py-8 text-center text-slate-500"
-                  >
+                  <td colSpan={9} className="px-4 py-8 text-center text-slate-500">
                     <LoadingSpinner />
                   </td>
                 </tr>
               ) : filteredMonthlyBillRows.length === 0 ? (
                 <tr>
-                  <td
-                    colSpan={billsReportIsPending ? 11 : 9}
-                    className="px-4 py-8 text-center text-slate-500"
-                  >
+                  <td colSpan={9} className="px-4 py-8 text-center text-slate-500">
                     {billsMonthEmptyMessage}
                   </td>
                 </tr>
               ) : (
                 pagedMonthlyBillRows.map((r) => {
                   const brand = brands.find((b) => b.key === r.brandKey);
-                  const shopKey = String(r.shop ?? '').trim() || '—';
                   return (
                     <tr key={r.rowKey} className="border-t border-slate-100 hover:bg-slate-50/80">
                       <td className={`whitespace-nowrap px-4 py-3 tabular-nums text-slate-600 ${stickyFirstTd}`}>{r.date}</td>
@@ -4959,20 +4867,9 @@ export default function ReportsPage() {
                       <td className="whitespace-nowrap px-4 py-3 text-right tabular-nums text-slate-800">
                         {r.bagCount.toLocaleString()}
                       </td>
-                      {billsReportIsPending ? (
-                        <>
-                          <td className="whitespace-nowrap px-4 py-3 text-right tabular-nums text-slate-600">
-                            {money(r.totalAmount)}
-                          </td>
-                          <td className="whitespace-nowrap px-4 py-3 text-right font-semibold tabular-nums text-slate-900">
-                            {money(r.pendingAmount)}
-                          </td>
-                        </>
-                      ) : (
-                        <td className="whitespace-nowrap px-4 py-3 text-right font-semibold tabular-nums text-slate-900">
-                          {money(r.amount)}
-                        </td>
-                      )}
+                      <td className="whitespace-nowrap px-4 py-3 text-right font-semibold tabular-nums text-slate-900">
+                        {money(r.amount)}
+                      </td>
                       <td className="whitespace-nowrap px-4 py-3 text-right tabular-nums text-slate-600">
                         {r.spendDays != null ? r.spendDays : '—'}
                       </td>
@@ -4982,11 +4879,6 @@ export default function ReportsPage() {
                       <td className="whitespace-nowrap px-4 py-3 text-right tabular-nums text-slate-600">
                         {r.daysToSettle != null ? r.daysToSettle : '—'}
                       </td>
-                      {billsReportIsPending ? (
-                        <td className="whitespace-nowrap px-4 py-3 text-right font-semibold tabular-nums text-slate-800">
-                          {money(pendingByShopForBillsReport.get(shopKey) || 0)}
-                        </td>
-                      ) : null}
                     </tr>
                   );
                 })
@@ -5001,28 +4893,11 @@ export default function ReportsPage() {
                   <td className="whitespace-nowrap px-4 py-3 text-right tabular-nums">
                     {monthlyBillTotals.bagCount.toLocaleString()}
                   </td>
-                  {billsReportIsPending ? (
-                    <>
-                      <td className="whitespace-nowrap px-4 py-3 text-right tabular-nums text-slate-700">
-                        {money(monthlyBillTotals.totalAmount)}
-                      </td>
-                      <td className="whitespace-nowrap px-4 py-3 text-right tabular-nums text-indigo-900">
-                        {money(monthlyBillTotals.pendingAmount)}
-                      </td>
-                      <td className="px-4 py-3" colSpan={3} />
-                      <td className="whitespace-nowrap px-4 py-3 text-right tabular-nums text-indigo-900">
-                        {money(monthlyBillTotals.pendingAmount)}
-                      </td>
-                    </>
-                  ) : (
-                    <>
-                      <td className="whitespace-nowrap px-4 py-3 text-right tabular-nums text-indigo-900">
-                        {money(monthlyBillTotals.amount)}
-                      </td>
-                      <td className="px-4 py-3" />
-                      <td className="px-4 py-3" colSpan={2} />
-                    </>
-                  )}
+                  <td className="whitespace-nowrap px-4 py-3 text-right tabular-nums text-indigo-900">
+                    {money(monthlyBillTotals.amount)}
+                  </td>
+                  <td className="px-4 py-3" />
+                  <td className="px-4 py-3" colSpan={2} />
                 </tr>
               </tfoot>
             ) : null}
@@ -5039,6 +4914,8 @@ export default function ReportsPage() {
             onPageSizeChange={monthlyBillsPagination.setPageSize}
           />
         ) : null}
+          </>
+        )}
         </div>
       </Card>
 

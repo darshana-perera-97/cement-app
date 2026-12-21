@@ -84,6 +84,38 @@ function formFromDistributor(d) {
   };
 }
 
+const emptyCompanyForm = () => ({
+  name: '',
+  contact: '',
+  email: '',
+  address: '',
+  selectedSupplierIds: [],
+});
+
+function formFromCompany(company) {
+  const selectedSupplierIds = Array.isArray(company?.supplierIds)
+    ? company.supplierIds.map((id) => String(id ?? '').trim()).filter(Boolean)
+    : [];
+  return {
+    name: company?.name ?? '',
+    contact: company?.contact ?? '',
+    email: company?.email ?? '',
+    address: company?.address ?? '',
+    selectedSupplierIds,
+  };
+}
+
+function companyForSupplier(companies, supplierId, excludeCompanyId = '') {
+  const id = String(supplierId ?? '').trim();
+  if (!id) return null;
+  const skip = String(excludeCompanyId ?? '').trim();
+  return (
+    (Array.isArray(companies) ? companies : []).find(
+      (c) => c.id !== skip && Array.isArray(c.supplierIds) && c.supplierIds.includes(id),
+    ) || null
+  );
+}
+
 const emptyProductForm = () => ({
   name: '',
   code: '',
@@ -161,6 +193,18 @@ export default function ShopPage() {
   const [distSaving, setDistSaving] = useState(false);
   const [distSaveError, setDistSaveError] = useState(null);
   const [detailDistributor, setDetailDistributor] = useState(null);
+
+  const [companies, setCompanies] = useState([]);
+  const [companyLoading, setCompanyLoading] = useState(true);
+  const [companyError, setCompanyError] = useState(null);
+  const [companyModalOpen, setCompanyModalOpen] = useState(false);
+  const [companyModalMode, setCompanyModalMode] = useState('add');
+  const [editingCompanyId, setEditingCompanyId] = useState(null);
+  const [companyForm, setCompanyForm] = useState(emptyCompanyForm);
+  const [companySaving, setCompanySaving] = useState(false);
+  const [companySaveError, setCompanySaveError] = useState(null);
+  const [detailCompany, setDetailCompany] = useState(null);
+  const [distModalForCompany, setDistModalForCompany] = useState(false);
 
   const [lorries, setLorries] = useState([]);
   const [lorryLoading, setLorryLoading] = useState(true);
@@ -259,6 +303,26 @@ export default function ShopPage() {
     }
   }, []);
 
+  const loadCompanies = useCallback(async () => {
+    setCompanyLoading(true);
+    setCompanyError(null);
+    try {
+      const res = await fetch(`${apiBase}/api/companies`);
+      const data = await res.json().catch(() => []);
+      if (!res.ok) {
+        setCompanyError((data && data.error) || 'Failed to load companies');
+        setCompanies([]);
+        return;
+      }
+      setCompanies(Array.isArray(data) ? data : []);
+    } catch {
+      setCompanyError('Could not reach the server');
+      setCompanies([]);
+    } finally {
+      setCompanyLoading(false);
+    }
+  }, []);
+
   const loadLorries = useCallback(async () => {
     setLorryLoading(true);
     setLorryError(null);
@@ -282,8 +346,9 @@ export default function ShopPage() {
   useEffect(() => {
     load();
     loadDistributors();
+    loadCompanies();
     loadLorries();
-  }, [load, loadDistributors, loadLorries]);
+  }, [load, loadDistributors, loadCompanies, loadLorries]);
 
   const openEdit = () => {
     setForm({ ...shop });
@@ -350,6 +415,7 @@ export default function ShopPage() {
   };
 
   const openDistModal = () => {
+    setDistModalForCompany(false);
     setDistModalMode('add');
     setEditingDistId(null);
     setDistForm(emptyDistributorForm());
@@ -358,6 +424,7 @@ export default function ShopPage() {
   };
 
   const openEditDistModal = (d) => {
+    setDistModalForCompany(false);
     setDistModalMode('edit');
     setEditingDistId(d.id);
     setDistForm(formFromDistributor(d));
@@ -370,6 +437,7 @@ export default function ShopPage() {
     setDistModalOpen(false);
     setDistSaveError(null);
     setEditingDistId(null);
+    setDistModalForCompany(false);
   };
 
   const handleListChange = (field, key, value) => {
@@ -445,12 +513,108 @@ export default function ShopPage() {
       }
       await loadDistributors();
       await refreshBagProducts();
+      if (distModalForCompany && companyModalOpen && data?.id) {
+        const newId = String(data.id);
+        setCompanyForm((f) => {
+          const selected = f.selectedSupplierIds || [];
+          if (selected.includes(newId)) return f;
+          return { ...f, selectedSupplierIds: [...selected, newId] };
+        });
+      }
       setDistModalOpen(false);
       setEditingDistId(null);
+      setDistModalForCompany(false);
     } catch {
       setDistSaveError('Could not reach the server');
     } finally {
       setDistSaving(false);
+    }
+  };
+
+  const openCompanyModal = () => {
+    setCompanyModalMode('add');
+    setEditingCompanyId(null);
+    setCompanyForm(emptyCompanyForm());
+    setCompanySaveError(null);
+    setCompanyModalOpen(true);
+  };
+
+  const openEditCompanyModal = (company) => {
+    setCompanyModalMode('edit');
+    setEditingCompanyId(company.id);
+    setCompanyForm(formFromCompany(company));
+    setCompanySaveError(null);
+    setCompanyModalOpen(true);
+  };
+
+  const closeCompanyModal = () => {
+    if (companySaving || distSaving) return;
+    setCompanyModalOpen(false);
+    setCompanySaveError(null);
+    setEditingCompanyId(null);
+    setDistModalForCompany(false);
+  };
+
+  const toggleCompanySupplier = (supplierId) => {
+    const id = String(supplierId ?? '').trim();
+    if (!id) return;
+    setCompanyForm((f) => {
+      const selected = f.selectedSupplierIds || [];
+      const has = selected.includes(id);
+      return {
+        ...f,
+        selectedSupplierIds: has ? selected.filter((sid) => sid !== id) : [...selected, id],
+      };
+    });
+  };
+
+  const openDistModalForCompany = () => {
+    setDistModalForCompany(true);
+    setDistModalMode('add');
+    setEditingDistId(null);
+    setDistForm(emptyDistributorForm());
+    setDistSaveError(null);
+    setDistModalOpen(true);
+  };
+
+  const handleCompanySubmit = async (e) => {
+    e.preventDefault();
+    setCompanySaving(true);
+    setCompanySaveError(null);
+    const payload = {
+      name: companyForm.name.trim(),
+      contact: companyForm.contact.trim(),
+      email: companyForm.email.trim(),
+      address: companyForm.address.trim(),
+      supplierIds: (companyForm.selectedSupplierIds || []).map((id) => String(id).trim()).filter(Boolean),
+    };
+    if (!payload.name) {
+      setCompanySaveError('Enter a company name.');
+      setCompanySaving(false);
+      return;
+    }
+    try {
+      const isEdit = companyModalMode === 'edit' && editingCompanyId;
+      const res = await fetch(
+        isEdit ? `${apiBase}/api/companies/${encodeURIComponent(editingCompanyId)}` : `${apiBase}/api/companies`,
+        {
+          method: isEdit ? 'PATCH' : 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(payload),
+        },
+      );
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        setCompanySaveError(data.error || 'Save failed');
+        return;
+      }
+      await Promise.all([loadCompanies(), loadDistributors()]);
+      setCompanyModalOpen(false);
+      setEditingCompanyId(null);
+    } catch {
+      setCompanySaveError('Could not reach the server');
+    } finally {
+      setCompanySaving(false);
     }
   };
 
@@ -1195,6 +1359,91 @@ export default function ShopPage() {
       <section className="space-y-4">
         <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
           <div>
+            <h2 className="text-sm font-bold text-slate-900">Companies</h2>
+            <p className="mt-1 text-sm text-slate-500">
+              Add a company, then assign existing suppliers or create new suppliers for it.
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={openCompanyModal}
+            className="inline-flex w-full shrink-0 items-center justify-center rounded-xl bg-gradient-to-r from-indigo-600 to-violet-600 px-4 py-2.5 text-sm font-semibold text-white shadow-lg shadow-indigo-500/25 transition hover:brightness-[1.03] sm:w-auto"
+          >
+            Add company
+          </button>
+        </div>
+
+        {companyError ? (
+          <p className="rounded-2xl bg-red-50 px-4 py-3 text-sm text-red-800 ring-1 ring-red-100" role="alert">
+            {companyError}
+          </p>
+        ) : null}
+
+        <div className={scrollTableWrap}>
+          <table className="w-full min-w-[520px] data-table border-separate border-spacing-0 text-left text-sm">
+            <thead className={stickyThead}>
+              <tr className="text-xs font-semibold uppercase tracking-wide text-slate-500">
+                <th className="px-4 py-3">Name</th>
+                <th className="px-4 py-3">Contact number</th>
+                <th className="px-4 py-3">Suppliers</th>
+                <th className="px-4 py-3 text-center">Actions</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-slate-100 text-slate-800">
+              {companyLoading ? (
+                <tr>
+                  <td colSpan={4} className="px-4 py-10 text-center text-slate-500">
+                    <LoadingSpinner />
+                  </td>
+                </tr>
+              ) : companies.length === 0 ? (
+                <tr>
+                  <td colSpan={4} className="px-4 py-10 text-center text-slate-500">
+                    No companies yet. Use &quot;Add company&quot; to create a record and add suppliers.
+                  </td>
+                </tr>
+              ) : (
+                companies.map((c) => {
+                  const supplierNames = Array.isArray(c.supplierNames) ? c.supplierNames.filter(Boolean) : [];
+                  return (
+                    <tr key={c.id} className="hover:bg-slate-50/80">
+                      <td className="px-4 py-3 font-semibold text-slate-900">{displayValue(c.name)}</td>
+                      <td className="whitespace-nowrap px-4 py-3">{displayValue(c.contact)}</td>
+                      <td className="px-4 py-3 text-slate-600">
+                        {supplierNames.length > 0 ? supplierNames.join(', ') : '—'}
+                      </td>
+                      <td className="whitespace-nowrap px-4 py-3 text-center">
+                        <div className="inline-flex items-center justify-center gap-1">
+                          <button
+                            type="button"
+                            onClick={() => setDetailCompany(c)}
+                            className="rounded-lg px-3 py-1.5 text-xs font-semibold text-indigo-700 transition hover:bg-indigo-50"
+                          >
+                            View
+                          </button>
+                          {canEditDetails() ? (
+                            <button
+                              type="button"
+                              onClick={() => openEditCompanyModal(c)}
+                              className="rounded-lg px-3 py-1.5 text-xs font-semibold text-slate-700 transition hover:bg-slate-100"
+                            >
+                              Edit
+                            </button>
+                          ) : null}
+                        </div>
+                      </td>
+                    </tr>
+                  );
+                })
+              )}
+            </tbody>
+          </table>
+        </div>
+      </section>
+
+      <section className="space-y-4">
+        <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+          <div>
             <h2 className="text-sm font-bold text-slate-900">Lorries</h2>
             <p className="mt-1 text-sm text-slate-500">
               Fleet vehicles used on Loads and Purchase Orders. Add plate numbers here.
@@ -1437,9 +1686,162 @@ export default function ShopPage() {
         </div>
       ) : null}
 
-      {distModalOpen ? (
+      {companyModalOpen ? (
         <div
           className="fixed inset-0 z-[100] flex items-end justify-center p-4 sm:items-center"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="company-modal-title"
+        >
+          <button
+            type="button"
+            className="absolute inset-0 bg-slate-900/40 backdrop-blur-sm"
+            aria-label="Close"
+            onClick={closeCompanyModal}
+          />
+          <div className={modalPanelClass}>
+            <h2 id="company-modal-title" className="text-lg font-bold text-slate-900">
+              {companyModalMode === 'edit' ? 'Edit company' : 'Add company'}
+            </h2>
+            <p className="mt-1 text-sm text-slate-500">
+              Name is required. Assign existing suppliers or add new suppliers for this company.
+            </p>
+            <form className="mt-5 space-y-4" onSubmit={handleCompanySubmit}>
+              {companySaveError ? (
+                <p className="rounded-xl bg-red-50 px-3 py-2 text-sm text-red-800 ring-1 ring-red-100">
+                  {companySaveError}
+                </p>
+              ) : null}
+              <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+                <label className="block text-sm font-medium text-slate-600 sm:col-span-2">
+                  Name
+                  <input
+                    type="text"
+                    required
+                    value={companyForm.name}
+                    onChange={(e) => setCompanyForm((f) => ({ ...f, name: e.target.value }))}
+                    className={inputClass}
+                    placeholder="e.g. Tokyo Cement Company Lanka PLC"
+                    autoComplete="organization"
+                    disabled={companySaving}
+                  />
+                </label>
+                <label className="block text-sm font-medium text-slate-600">
+                  Contact
+                  <input
+                    type="tel"
+                    value={companyForm.contact}
+                    onChange={(e) => setCompanyForm((f) => ({ ...f, contact: e.target.value }))}
+                    className={inputClass}
+                    placeholder="optional"
+                    autoComplete="tel"
+                    disabled={companySaving}
+                  />
+                </label>
+                <label className="block text-sm font-medium text-slate-600">
+                  Email
+                  <input
+                    type="email"
+                    value={companyForm.email}
+                    onChange={(e) => setCompanyForm((f) => ({ ...f, email: e.target.value }))}
+                    className={inputClass}
+                    placeholder="optional@example.com"
+                    autoComplete="email"
+                    disabled={companySaving}
+                  />
+                </label>
+                <label className="block text-sm font-medium text-slate-600 sm:col-span-2">
+                  Address
+                  <input
+                    type="text"
+                    value={companyForm.address}
+                    onChange={(e) => setCompanyForm((f) => ({ ...f, address: e.target.value }))}
+                    className={inputClass}
+                    placeholder="optional"
+                    disabled={companySaving}
+                  />
+                </label>
+              </div>
+
+              <div className="space-y-3 rounded-xl bg-slate-50/90 p-4 ring-1 ring-slate-100">
+                <div className="flex items-center justify-between gap-2">
+                  <p className="text-sm font-semibold text-slate-800">Suppliers</p>
+                  <button
+                    type="button"
+                    onClick={openDistModalForCompany}
+                    disabled={companySaving}
+                    className="rounded-lg border border-indigo-200 bg-white px-3 py-1.5 text-xs font-semibold text-indigo-700 shadow-sm transition hover:bg-indigo-50 disabled:opacity-60"
+                  >
+                    + Add supplier
+                  </button>
+                </div>
+                {distributors.length === 0 ? (
+                  <p className="text-sm text-amber-800">
+                    No suppliers yet. Use &quot;Add supplier&quot; to create one for this company.
+                  </p>
+                ) : (
+                  <div className="grid gap-2">
+                    {distributors.map((d) => {
+                      const id = String(d.id ?? '').trim();
+                      const checked = (companyForm.selectedSupplierIds || []).includes(id);
+                      const otherCompany = companyForSupplier(companies, id, editingCompanyId);
+                      return (
+                        <label
+                          key={d.id}
+                          className="flex cursor-pointer items-start gap-2.5 rounded-lg bg-white px-3 py-2.5 ring-1 ring-slate-200 transition hover:ring-indigo-200"
+                        >
+                          <input
+                            type="checkbox"
+                            className="mt-0.5 h-4 w-4 shrink-0 rounded border-slate-300 text-indigo-600 focus:ring-indigo-500/35"
+                            checked={checked}
+                            disabled={companySaving}
+                            onChange={() => toggleCompanySupplier(id)}
+                          />
+                          <span className="min-w-0">
+                            <span className="block text-sm font-medium text-slate-800">{displayValue(d.name)}</span>
+                            {otherCompany && !checked ? (
+                              <span className="mt-0.5 block text-xs text-slate-500">
+                                Currently on {otherCompany.name}. Selecting moves it to this company.
+                              </span>
+                            ) : (
+                              <span className="mt-0.5 block text-xs text-slate-500">{displayValue(d.contact)}</span>
+                            )}
+                          </span>
+                        </label>
+                      );
+                    })}
+                  </div>
+                )}
+                <p className="text-xs text-slate-500">
+                  Select which suppliers belong to this company. Optional — you can assign later.
+                </p>
+              </div>
+
+              <div className="flex justify-end gap-2 pt-2">
+                <button
+                  type="button"
+                  onClick={closeCompanyModal}
+                  className="rounded-xl border border-slate-200 bg-white px-4 py-2.5 text-sm font-medium text-slate-600 hover:bg-slate-50"
+                  disabled={companySaving}
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  disabled={companySaving}
+                  className="rounded-xl bg-gradient-to-r from-indigo-600 to-violet-600 px-4 py-2.5 text-sm font-semibold text-white shadow-md hover:brightness-[1.03] disabled:opacity-60"
+                >
+                  {companySaving ? 'Saving…' : 'Save'}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      ) : null}
+
+      {distModalOpen ? (
+        <div
+          className={`fixed inset-0 ${distModalForCompany ? 'z-[110]' : 'z-[100]'} flex items-end justify-center p-4 sm:items-center`}
           role="dialog"
           aria-modal="true"
           aria-labelledby="distributor-modal-title"
@@ -1878,6 +2280,12 @@ export default function ShopPage() {
         row={detailDistributor}
         variant="distributor"
         onClose={() => setDetailDistributor(null)}
+      />
+      <RowDetailModal
+        open={!!detailCompany}
+        row={detailCompany}
+        variant="company"
+        onClose={() => setDetailCompany(null)}
       />
       <RowDetailModal
         open={!!detailLorry}
