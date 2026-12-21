@@ -38,6 +38,8 @@ import { downloadOverdueBillsPdf, downloadSalesPersonOverduePdf } from './overdu
 import { buildPendingBillRows } from './pendingBills';
 import RowDetailModal, { detailRowAttrs } from './RowDetailModal';
 import { Link, useLocation } from 'react-router-dom';
+import HolidayGreetingStrip from '../HolidayGreetingStrip';
+import SnowfallOverlay from '../SnowfallOverlay';
 import {
   birthdayWhenLabel,
   collectUpcomingOwnerBirthdays,
@@ -1184,6 +1186,7 @@ export default function AnalyticsPage() {
   if (overdueListView === 'full') {
     return (
       <div className="space-y-6">
+        <SnowfallOverlay />
         <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
           <button
             type="button"
@@ -1230,6 +1233,8 @@ export default function AnalyticsPage() {
 
   return (
     <div className="space-y-6">
+      <SnowfallOverlay />
+      <HolidayGreetingStrip />
       <CreditLimitAlertsBanner items={creditLimitAlerts} />
       <UpcomingOwnerBirthdaysBanner items={upcomingOwnerBirthdays} />
       <div className="grid gap-6 lg:grid-cols-3">

@@ -148,3 +148,60 @@
       source-code-pro, Menlo, Monaco, Consolas, 'Courier New', monospace;
   }
 }
+
+/* Ambient snowfall on Analytics during the holiday window. Clicks pass through. */
+.snowfall-layer {
+  pointer-events: none;
+  position: fixed;
+  inset: 0;
+  z-index: 55;
+  overflow: hidden;
+}
+
+.snowflake {
+  position: absolute;
+  top: -28px;
+  display: block;
+  color: #38bdf8;
+  filter: drop-shadow(0 0 2px rgba(255, 255, 255, 0.9));
+  opacity: 0;
+  will-change: transform, opacity;
+  animation-name: snowfall-fall;
+  animation-timing-function: linear;
+  animation-iteration-count: infinite;
+}
+
+.snowflake svg {
+  display: block;
+  width: 100%;
+  height: 100%;
+}
+
+@keyframes snowfall-fall {
+  0% {
+    transform: translate3d(0, -8vh, 0) rotate(0deg);
+    opacity: 0;
+  }
+  8% {
+    opacity: var(--flake-opacity, 0.45);
+  }
+  88% {
+    opacity: var(--flake-opacity, 0.45);
+  }
+  100% {
+    transform: translate3d(var(--flake-drift, 12px), 108vh, 0) rotate(var(--flake-spin, 180deg));
+    opacity: 0;
+  }
+}
+
+@media (max-width: 640px) {
+  .snowflake:nth-child(n + 11) {
+    display: none;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .snowfall-layer {
+    display: none;
+  }
+}
