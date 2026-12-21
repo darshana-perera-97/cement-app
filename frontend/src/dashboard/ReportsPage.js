@@ -71,6 +71,8 @@ import {
   withoutReturnChequeSettlements,
 } from './dailyCollectionsReturnSettlements';
 import PrintCollectionsSummaryModal from './PrintCollectionsSummaryModal';
+import HolidayGreetingStrip from '../HolidayGreetingStrip';
+import SnowfallOverlay from '../SnowfallOverlay';
 
 const apiBase = getApiBase();
 
@@ -3055,6 +3057,8 @@ export default function ReportsPage() {
 
   return (
     <div className="space-y-5">
+      {collectorReportsView ? <SnowfallOverlay /> : null}
+      {collectorReportsView ? <HolidayGreetingStrip /> : null}
       {collectorReportsView ? (
         <PrintCollectionsSummaryModal
           open={printSummaryOpen}
